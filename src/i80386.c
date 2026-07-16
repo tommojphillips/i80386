@@ -127,21 +127,48 @@ static void i80386_rollback_instruction(I80386* cpu) {
 	cpu->instruction_len = 0;
 }
 
+static int segment_limit_check(I80386* cpu, uint8_t sreg_index, uint32_t offset, uint32_t size) {
+	if (!cpu->segment_registers[sreg_index].desc.ar.e && cpu->segment_registers[sreg_index].desc.ar.expand_down) {
+		/* expand-down <limit>....0xFFFF(FFFF) */
+		uint32_t max = cpu->segment_registers[sreg_index].desc.ar.big ? 0xFFFFFFFF : 0xFFFF;
+
+		if (offset <= cpu->segment_registers[sreg_index].desc.limit) {
+			return 0;
+		}
+		if (size - 1 > max - offset) {
+			return 0;
+		}
+	}
+	else {
+		/* expand-up 0x00000000...<limit> */
+		if (offset > cpu->segment_registers[sreg_index].desc.limit) {
+			return 0;
+		}
+		if (size - 1 > cpu->segment_registers[sreg_index].desc.limit - offset) {
+			return 0;
+		}
+	}
+	return 1;
+}
 static int segment_read_check(I80386* cpu, uint8_t sreg_index, uint32_t offset, uint32_t size) {
-	if (offset > cpu->segment_registers[sreg_index].desc.limit - (size - 1)) {
+	if (!segment_limit_check(cpu, sreg_index, offset, size)) {
 		return 0;
 	}
+
+	/* if code AND not-readable */
 	if (cpu->segment_registers[sreg_index].desc.ar.e && !cpu->segment_registers[sreg_index].desc.ar.rw) {
-		return 0;
+		return 0; /* fault */
 	}
 	return 1;
 }
 static int segment_write_check(I80386* cpu, uint8_t sreg_index, uint32_t offset, uint32_t size) {
-	if (offset > cpu->segment_registers[sreg_index].desc.limit - (size - 1)) {
+	if (!segment_limit_check(cpu, sreg_index, offset, size)) {
 		return 0;
 	}
+
+	/* if code OR (data AND not-writable) */
 	if (cpu->segment_registers[sreg_index].desc.ar.e || !cpu->segment_registers[sreg_index].desc.ar.rw) {
-		return 0;
+		return 0; /* fault */
 	}
 	return 1;
 }
