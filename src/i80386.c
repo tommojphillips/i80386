@@ -126,6 +126,31 @@ static void i80386_rollback_instruction(I80386* cpu) {
 	cpu->eip -= cpu->instruction_len;
 	cpu->instruction_len = 0;
 }
+static void inc_instruction_pointer(I80386* cpu, uint32_t count) {
+	if (cpu->cs.desc.ar.default_size) {
+		cpu->eip += count;
+	}
+	else {
+		cpu->eip = (cpu->eip + count) & 0xFFFF; /* Clear upper 16 bits */
+	}
+	cpu->instruction_len += count;
+}
+static void set_instruction_pointer(I80386* cpu, uint32_t offset) {
+	if (cpu->cs.desc.ar.default_size) {
+		cpu->eip = offset;
+	}
+	else {
+		cpu->eip = offset & 0xFFFF; /* Clear upper 16 bits */
+	}
+}
+static uint32_t get_instruction_pointer(I80386* cpu) {
+	if (cpu->cs.desc.ar.default_size) {
+		return cpu->eip;
+	}
+	else {
+		return cpu->eip & 0xFFFF;
+	}
+}
 
 static int segment_limit_check(I80386* cpu, uint8_t sreg_index, uint32_t offset, uint32_t size) {
 	if (!cpu->segment_registers[sreg_index].desc.ar.e && cpu->segment_registers[sreg_index].desc.ar.expand_down) {
@@ -249,17 +274,17 @@ static int write_byte_sreg(I80386* cpu, uint8_t segment_index, uint32_t offset, 
 }
 static int fetch_byte(I80386* cpu, uint8_t* value) {
 	/* Code fetch 8bit byte */
+	uint32_t offset = get_instruction_pointer(cpu);
 	uint32_t physical_address = 0;
-	if (!segment_read_check(cpu, SEG_CS, cpu->eip, 1)) {
+	if (!segment_read_check(cpu, SEG_CS, offset, 1U)) {
 		i80386_exception(cpu, EXCEPTION_GP);
 		return 0;
 	}
-	if (!i80386_address_translation(cpu, cpu->cs.desc.base, cpu->eip, 0, &physical_address)) {
+	if (!i80386_address_translation(cpu, cpu->cs.desc.base, offset, 0, &physical_address)) {
 		return 0;
 	}
 
-	cpu->eip += 1U;
-	cpu->instruction_len += 1U;
+	inc_instruction_pointer(cpu, 1U);
 	if (!i80386_check_instruction_len(cpu)) {
 		return 0;
 	}
@@ -344,17 +369,17 @@ static int write_word_sreg(I80386* cpu, uint8_t segment_index, uint32_t offset, 
 }
 static int fetch_word(I80386* cpu, uint16_t* value) {
 	/* Code fetch 16bit word */
+	uint32_t offset = get_instruction_pointer(cpu);
 	uint32_t physical_address = 0;
-	if (!segment_read_check(cpu, SEG_CS, cpu->eip, 2)) {
+	if (!segment_read_check(cpu, SEG_CS, offset, 2U)) {
 		i80386_exception(cpu, EXCEPTION_GP);
 		return 0;
 	}
-	if (!i80386_address_translation(cpu, cpu->cs.desc.base, cpu->eip, 0, &physical_address)) {
+	if (!i80386_address_translation(cpu, cpu->cs.desc.base, offset, 0, &physical_address)) {
 		return 0;
 	}
 
-	cpu->eip += 2U;
-	cpu->instruction_len += 2U;
+	inc_instruction_pointer(cpu, 2U);
 	if (!i80386_check_instruction_len(cpu)) {
 		return 0;
 	}
@@ -443,18 +468,18 @@ static int write_dword_sreg(I80386* cpu, uint8_t segment_index, uint32_t offset,
 }
 static int fetch_dword(I80386* cpu, uint32_t* value) {
 	/* Code fetch 32bit dword */
+	uint32_t offset = get_instruction_pointer(cpu);
 	uint32_t physical_address = 0;
-	if (!segment_read_check(cpu, SEG_CS, cpu->eip, 4)) {
+	if (!segment_read_check(cpu, SEG_CS, offset, 4U)) {
 		i80386_exception(cpu, EXCEPTION_GP);
 		return 0;
 	}
 
-	if (!i80386_address_translation(cpu, cpu->cs.desc.base, cpu->eip, 0, &physical_address)) {
+	if (!i80386_address_translation(cpu, cpu->cs.desc.base, offset, 0, &physical_address)) {
 		return 0;
 	}
 	
-	cpu->eip += 4U;
-	cpu->instruction_len += 4U;
+	inc_instruction_pointer(cpu, 4U);
 	if (!i80386_check_instruction_len(cpu)) {
 		return 0;
 	}
@@ -551,17 +576,17 @@ static int write_qword_sreg(I80386* cpu, uint8_t segment_index, uint32_t offset,
 }
 static int fetch_qword(I80386* cpu, uint64_t* value) {
 	/* Code fetch 64bit qword */
+	uint32_t offset = get_instruction_pointer(cpu);
 	uint32_t physical_address = 0;
-	if (!segment_read_check(cpu, SEG_CS, cpu->eip, 8)) {
+	if (!segment_read_check(cpu, SEG_CS, offset, 8U)) {
 		i80386_exception(cpu, EXCEPTION_GP);
 		return 0;
 	}
-	if (!i80386_address_translation(cpu, cpu->cs.desc.base, cpu->eip, 0, &physical_address)) {
+	if (!i80386_address_translation(cpu, cpu->cs.desc.base, offset, 0, &physical_address)) {
 		return 0;
 	}
 
-	cpu->eip += 8U;
-	cpu->instruction_len += 8U;
+	inc_instruction_pointer(cpu, 8U);
 	if (!i80386_check_instruction_len(cpu)) {
 		return 0;
 	}
