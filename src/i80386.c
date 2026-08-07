@@ -1527,208 +1527,97 @@ static int exec_bin_grp2_imm(I80386* cpu, I80386_ALU8_FUNC op8, I80386_ALU16_FUN
 
 /* Stack functions */
 
-static int push_op16(I80386* cpu, I80386_OPERAND* op16) {
-	uint16_t tmp = 0;
-	cpu->effective_address.stack_address = 1;
-	if(!modrm_read_rm16(cpu, op16, &tmp)) {
-		return 0;
-	}
-	cpu->sp -= 2;
-	return write_word_sreg(cpu, SEG_SS, cpu->sp, tmp);
-}
-static int push_word(I80386* cpu, uint16_t value) {
-	cpu->effective_address.stack_address = 1;
-	if (cpu->address_size) {
-		cpu->esp -= 2;
-		return write_word_sreg(cpu, SEG_SS, cpu->esp, value);
+static uint32_t get_stack_offset(I80386* cpu, uint32_t offset) {
+	/* Get offset depending on B bit in ss descriptor cache */
+	if (cpu->ss.desc.ar.big) {
+		return offset;
 	}
 	else {
-		cpu->sp -= 2;
-		return write_word_sreg(cpu, SEG_SS, cpu->sp, value);
+		return offset & 0xFFFF;
 	}
 }
+static uint32_t get_stack_pointer(I80386* cpu) {
+	/* Get stack pointer (e)sp depending on B bit in ss descriptor cache */
+	if (cpu->ss.desc.ar.big) {
+		return cpu->esp;
+}
+	else {
+		return cpu->sp;
+	}
+}
+static void set_stack_pointer(I80386* cpu, uint32_t offset) {
+	/* Set stack pointer (e)sp depending on B bit in ss descriptor cache */
+	if (cpu->ss.desc.ar.big) {
+		cpu->esp = offset;
+		}
+	else {
+		cpu->sp = offset & 0xFFFF;
+		}
+	}
+static uint32_t inc_stack_pointer(I80386* cpu, uint32_t count) {
+	/* Increments (e)sp+count. Returns (e)sp prior to increment depending on B bit in ss descriptor cache  */
+	uint32_t sp = 0;
+	if (cpu->ss.desc.ar.big) {
+		sp = cpu->esp;
+		cpu->esp += count;
+}
+	else {
+		sp = cpu->sp;
+		cpu->sp += (count & 0xFFFF);
+		}
+	return sp;
+	}
+static uint32_t dec_stack_pointer(I80386* cpu, uint32_t count) {
+	/* Decrements (e)sp+count. Returns (e)sp-count depending on B bit in ss descriptor cache */
+	if (cpu->ss.desc.ar.big) {
+		cpu->esp -= count;
+		return cpu->esp;
+}
+	else {
+		cpu->sp -= (count & 0xFFFF);
+		return cpu->sp;
+		}
+	}
+
+static int push_word(I80386* cpu, uint16_t value) {
+	uint32_t sp = dec_stack_pointer(cpu, 2);
+	cpu->effective_address.stack_address = 1;
+	return write_word_sreg(cpu, SEG_SS, sp, value);
+	}
 static int push_word_at(I80386* cpu, uint32_t* offset, uint16_t value) {
 	*offset = (*offset) - 2;
-	cpu->effective_address.stack_address = 1;
 	return write_word_sreg(cpu, SEG_SS, *offset, value);
 }
-static int push_word_align(I80386* cpu, uint16_t value) {
-	cpu->effective_address.stack_address = 1;
-	if (cpu->address_size) {
-		cpu->esp -= 4;
-		return write_word_sreg(cpu, SEG_SS, cpu->esp, value);
-	}
-	else {
-		cpu->sp -= 4;
-		return write_word_sreg(cpu, SEG_SS, cpu->sp, value);
-	}
-}
-static int push_word_align_at(I80386* cpu, uint32_t* offset, uint16_t value) {
-	*offset = (*offset) - 4;
-	cpu->effective_address.stack_address = 1;
-	return write_word_sreg(cpu, SEG_SS, *offset, value);
-}
-static int pop_op16(I80386* cpu, I80386_OPERAND* op16) {
-	uint16_t tmp = 0;
-	cpu->effective_address.stack_address = 1;
-	if (cpu->address_size) {
-		if (!read_word_sreg(cpu, SEG_SS, cpu->esp, &tmp)) {
-			return 0;
-		}
-		cpu->esp += 2;
-	}
-	else {
-		if (!read_word_sreg(cpu, SEG_SS, cpu->sp, &tmp)) {
-			return 0;
-		}
-		cpu->sp += 2;
-	}
-	return modrm_write_rm16(cpu, op16, tmp);
-}
+
 static int pop_word(I80386* cpu, uint16_t* value) {
-	cpu->effective_address.stack_address = 1;
-	if (cpu->address_size) {
-		if (!read_word_sreg(cpu, SEG_SS, cpu->esp, value)) {
-			return 0;
-		}
-		cpu->esp += 2;
+	uint32_t sp = inc_stack_pointer(cpu, 2);
+	return read_word_sreg(cpu, SEG_SS, sp, value);
 	}
-	else {
-		if (!read_word_sreg(cpu, SEG_SS, cpu->sp, value)) {
-			return 0;
-		}
-		cpu->sp += 2;
-	}
-	return 1;
-}
 static int pop_word_at(I80386* cpu, uint32_t* offset, uint16_t* value) {
-	cpu->effective_address.stack_address = 1;
-	if (!read_word_sreg(cpu, SEG_SS, *offset, value)) {
-		return 0;
-	}
+	uint32_t sp = *offset;
 	*offset = (*offset) + 2;
-	return 1;
-}
-static int pop_word_align(I80386* cpu, uint16_t* value) {
-	/* 32-bit pop, high-order 16-bits discarded */
-	uint32_t tmp = 0;
-	cpu->effective_address.stack_address = 1;
-	if (cpu->address_size) {
-		if (!read_dword_sreg(cpu, SEG_SS, cpu->esp, &tmp)) {
-			return 0;
-		}
-		cpu->esp += 4;
+	return read_word_sreg(cpu, SEG_SS, sp, value);
 	}
-	else {
-		if (!read_dword_sreg(cpu, SEG_SS, cpu->sp, &tmp)) {
-			return 0;
-		}
-		cpu->sp += 4;
-	}
-	*value = tmp & 0xFFFF;
-	return 1;
-}
-static int pop_word_align_at(I80386* cpu, uint32_t* offset, uint16_t* value) {
-	/* 32-bit pop, high-order 16-bits discarded */
-	uint32_t tmp = 0;
-	cpu->effective_address.stack_address = 1;
-	if (!read_dword_sreg(cpu, SEG_SS, *offset, &tmp)) {
-		return 0;
-	}
-	*value = tmp & 0xFFFF;
-	*offset = (*offset) + 4;
-	return 1;
-}
-static int stack_peek_word(I80386* cpu, int i, uint16_t* value) {
-	if (cpu->address_size) {
-		return read_word_sreg(cpu, SEG_SS, cpu->esp + i, value);
-	}
-	else {
-		return read_word_sreg(cpu, SEG_SS, cpu->sp + i, value);
-	}
-}
 
-static int push_op32(I80386* cpu, I80386_OPERAND* op32) {
-	uint32_t tmp = 0;
-	if(!modrm_read_rm32(cpu, op32, &tmp)) {
-		return 0;
-	}
-	cpu->effective_address.stack_address = 1;
-
-	if (cpu->address_size) {
-		cpu->esp -= 4;
-		return write_dword_sreg(cpu, SEG_SS, cpu->esp, tmp);
-	}
-	else {
-		cpu->sp -= 4;
-		return write_dword_sreg(cpu, SEG_SS, cpu->sp, tmp);
-	}
-}
 static int push_dword(I80386* cpu, uint32_t value) {
-	cpu->effective_address.stack_address = 1;
-	if (cpu->address_size) {
-		cpu->esp -= 4;
-		return write_dword_sreg(cpu, SEG_SS, cpu->esp, value);
+	uint32_t sp = dec_stack_pointer(cpu, 4);
+	return write_dword_sreg(cpu, SEG_SS, sp, value);
 	}
-	else {
-		cpu->sp -= 4;
-		return write_dword_sreg(cpu, SEG_SS, cpu->sp, value);
-	}
-}
 static int push_dword_at(I80386* cpu, uint32_t* offset, uint32_t value) {
 	*offset = (*offset) - 4;
-	cpu->effective_address.stack_address = 1;
 	return write_dword_sreg(cpu, SEG_SS, *offset, value);
 }
-static int pop_op32(I80386* cpu, I80386_OPERAND* op32) {
-	uint32_t tmp = 0;
-	cpu->effective_address.stack_address = 1;
-	if (cpu->address_size) {
-		if (!read_dword_sreg(cpu, SEG_SS, cpu->esp, &tmp)) {
-			return 0;
-		}
-		cpu->esp += 4;
-	}
-	else {
-		if (!read_dword_sreg(cpu, SEG_SS, cpu->sp, &tmp)) {
-			return 0;
-		}
-		cpu->sp += 4;
-	}
-	return modrm_write_rm32(cpu, op32, tmp);
-}
-static int pop_dword(I80386* cpu, uint32_t* value) {
-	cpu->effective_address.stack_address = 1;
 
-	if (cpu->address_size) {
-		if (!read_dword_sreg(cpu, SEG_SS, cpu->esp, value)) {
-			return 0;
+static int pop_dword(I80386* cpu, uint32_t* value) {
+	uint32_t sp = inc_stack_pointer(cpu, 4);
+	return read_dword_sreg(cpu, SEG_SS, sp, value);
 		}
-		cpu->esp += 4;
-	}
-	else {
-		if (!read_dword_sreg(cpu, SEG_SS, cpu->sp, value)) {
-			return 0;
-		}
-		cpu->sp += 4;
-	}
-	return 1;
-}
 static int pop_dword_at(I80386* cpu, uint32_t* offset, uint32_t* value) {
-	cpu->effective_address.stack_address = 1;
 	if (!read_dword_sreg(cpu, SEG_SS, *offset, value)) {
 		return 0;
 	}
 	*offset = (*offset) + 4;
 	return 1;
-}
-static int stack_peek_dword(I80386* cpu, int i, uint32_t* value) {
-	if (cpu->address_size) {
-		return read_dword_sreg(cpu, SEG_SS, cpu->esp + i, value);
-	}
-	else {
-		return read_dword_sreg(cpu, SEG_SS, cpu->sp + i, value);
-	}
 }
 
 /* Gate functions */
@@ -1736,7 +1625,7 @@ static int i80386_stack_switch(I80386* cpu, int dpl, int param_count, uint8_t ty
 	/* switch stacks */
 	uint16_t old_selector = cpu->ss.selector;
 	uint32_t old_base = cpu->ss.desc.base;
-	uint32_t old_esp = cpu->esp;
+	uint32_t old_esp = get_stack_pointer(cpu);
 
 	if ((cpu->tss.stacks[dpl].ss & 0xFFF8) == 0) {
 		i80386_exception_code(cpu, EXCEPTION_SS, 0);
@@ -1885,12 +1774,11 @@ static int i80386_int_gate(I80386* cpu, const I80386_GATE* gate, int interrupt_t
 	if (target.ar.dpl < cpl) {
 		i80386_copy_segment_descriptor(&cpu->ss, &sreg);
 	}
+	set_stack_pointer(cpu, final_esp);
 	if (gate->type == I80386_GATE_TYPE_INT_286 || gate->type == I80386_GATE_TYPE_TRAP_286) {
-		cpu->esp = final_esp & 0xFFFF;
 		cpu->eip = gate->offset_lo; /* clear upper 16bits */
 	}
 	else if (gate->type == I80386_GATE_TYPE_INT_386 || gate->type == I80386_GATE_TYPE_TRAP_386) {
-		cpu->esp = final_esp;
 		cpu->eip = gate->offset_lo | gate->offset_hi << 16;
 	}
 
@@ -1951,10 +1839,10 @@ static int i80386_call_gate(I80386* cpu, const I80386_DESCRIPTOR_TABLE_ENTRY* en
 		}
 	}
 	else {
-		new_esp = cpu->esp;
+		new_esp = get_stack_pointer(cpu);
 	}
 
-	if (!push_word_align_at(cpu, &new_esp, cpu->cs.selector)) {
+	if (!push_word_at(cpu, &new_esp, cpu->cs.selector)) {
 		return 0;
 	}
 	if (!push_dword_at(cpu, &new_esp, cpu->eip)) {
@@ -1964,6 +1852,7 @@ static int i80386_call_gate(I80386* cpu, const I80386_DESCRIPTOR_TABLE_ENTRY* en
 	if (!i80386_load_segment_register(cpu, &cpu->cs, SEG_CS, call_gate.selector)) {
 		return 0;
 	}
+	set_stack_pointer(cpu, new_esp);
 	if (call_gate.type == I80386_GATE_TYPE_CALL_286) {
 		cpu->eip = call_gate.offset_lo; /* clear upper 16bits */
 	}
@@ -1974,7 +1863,6 @@ static int i80386_call_gate(I80386* cpu, const I80386_DESCRIPTOR_TABLE_ENTRY* en
 	if (target.ar.dpl < cpl) {
 		i80386_copy_segment_descriptor(&cpu->ss, &sreg);
 	}
-	cpu->esp = new_esp;
 	cpu->cpl = target.ar.dpl;
 	return 1;
 }
@@ -2323,7 +2211,7 @@ void i80386_int(I80386* cpu, uint8_t vector, int interrupt_type) {
 		/* Real mode */
 		uint16_t offset = 0;
 		uint16_t selector = 0;
-		uint32_t final_esp = cpu->esp;
+		uint32_t final_esp = get_stack_pointer(cpu);
 		uint32_t vector_offset = vector << 2;
 
 		if (vector_offset + 3U > cpu->idtr.limit) {
@@ -2349,12 +2237,6 @@ void i80386_int(I80386* cpu, uint8_t vector, int interrupt_type) {
 		}
 
 		/* commit register values */
-		if (cpu->address_size) {
-			cpu->esp = final_esp;
-		}
-		else {
-			cpu->esp = final_esp & 0xFFFF;
-		}
 		if (!i80386_load_segment_register(cpu, &cpu->cs, SEG_CS, selector)) {
 			return;
 		}
@@ -2362,6 +2244,7 @@ void i80386_int(I80386* cpu, uint8_t vector, int interrupt_type) {
 		cpu->psw.in = 0;
 		cpu->psw.tf = 0;
 		cpu->halt = 0;
+		set_stack_pointer(cpu, final_esp);
 	}
 	else if (cpu->eflags.vm) {
 		/* Virtual 8086 mode */
@@ -2821,52 +2704,23 @@ static void push_reg(I80386* cpu) {
 
 	if (cpu->operand_size) {
 		uint32_t tmp = reg32_read(cpu, cpu->opcode);
-		if (cpu->address_size) {
-			cpu->esp -= 4;
-			write_dword_sreg(cpu, SEG_SS, cpu->esp, tmp);
+		push_dword(cpu, tmp);
 		}
 		else {
-			cpu->sp -= 4;
-			write_dword_sreg(cpu, SEG_SS, cpu->sp, tmp);
-		}
-
-	}
-	else {
 		uint16_t tmp = reg16_read(cpu, cpu->opcode);
-		if (cpu->address_size) {
-			cpu->esp -= 2;
-			write_word_sreg(cpu, SEG_SS, cpu->esp, tmp);
+		push_word(cpu, tmp);
 		}
-		else {
-			cpu->sp -= 2;
-			write_word_sreg(cpu, SEG_SS, cpu->sp, tmp);
 		}
-	}
-}
 static void pop_reg(I80386* cpu) {
 	/* Pop REG (58-5F) b01011REG */
 	if (cpu->operand_size) {
 		uint32_t tmp = 0;
-		if (cpu->address_size) {
-			read_dword_sreg(cpu, SEG_SS, cpu->esp, &tmp);
-			cpu->esp += 4;
-		}
-		else {
-			read_dword_sreg(cpu, SEG_SS, cpu->sp, &tmp);
-			cpu->sp += 4;
-		}
+		pop_dword(cpu, &tmp);
 		reg32_write(cpu, cpu->opcode, tmp);
 	}
 	else {
 		uint16_t tmp = 0;
-		if (cpu->address_size) {
-			read_word_sreg(cpu, SEG_SS, cpu->esp, &tmp);
-			cpu->esp += 2;
-		}
-		else {
-			read_word_sreg(cpu, SEG_SS, cpu->sp, &tmp);
-			cpu->sp += 2;
-		}
+		pop_word(cpu, &tmp);
 		reg16_write(cpu, cpu->opcode, tmp);
 	}
 }
@@ -2885,20 +2739,25 @@ static void push_rm(I80386* cpu) {
 	}
 
 	if (cpu->operand_size) {
-		push_op32(cpu, &rm);
+		uint32_t tmp = 0;
+		if (!modrm_read_rm32(cpu, &rm, &tmp)) {
+			return;
+	}
+		push_dword(cpu, tmp);
 	}
 	else {
-		push_op16(cpu, &rm);
+		uint16_t tmp = 0;
+		if (!modrm_read_rm16(cpu, &rm, &tmp)) {
+			return;
 	}
+		push_word(cpu, tmp);
+}
 }
 static void pop_rm(I80386* cpu) {
 	/* Pop R/M (8F) b10001111 */
 	I80386_OPERAND rm = { 0 };
 
 	if (!fetch_modrm(cpu)) {
-		return;
-	}
-	if (!modrm_get_rm(cpu, &rm)) {
 		return;
 	}
 
@@ -2908,12 +2767,24 @@ static void pop_rm(I80386* cpu) {
 		return;
 	}
 
+	if (!modrm_get_rm(cpu, &rm)) {
+		return;
+	}
+
 	if (cpu->operand_size) {
-		pop_op32(cpu, &rm);
+		uint32_t tmp = 0;
+		if (!modrm_read_rm32(cpu, &rm, &tmp)) {
+			return;
+	}
+		pop_dword(cpu, &tmp);
 	}
 	else {
-		pop_op16(cpu, &rm);
+		uint16_t tmp = 0;
+		if (!modrm_read_rm16(cpu, &rm, &tmp)) {
+			return;
 	}
+		pop_word(cpu, &tmp);
+}
 }
 static void pushf(I80386* cpu) {
 	/* push psw (9C) b10011100 */
@@ -2926,41 +2797,33 @@ static void popf(I80386* cpu) {
 	pop_word(cpu, &psw.word);
 	cpu->psw.word = (psw.word | 0x0002) & 0x0FD7;
 	
-	/* POPF many only alter IF cpl <= iopl */
+	/* POPF may only alter IF cpl <= iopl */
 	if (cpu->cpl <= cpu->psw.iopl) {
 		cpu->psw.in = psw.in;
 	}
 }
 static void pusha(I80386* cpu) {
 	/* push all (60) b01100000 */
-	uint32_t esp = cpu->esp;
-	uint32_t len = (0x10 << cpu->operand_size);
-
-	if (cpu->address_size) {
-		if ((esp - len) >= cpu->ss.desc.limit) {
-			i80386_exception(cpu, EXCEPTION_GP);
-			return;
-		}
-	}
-	else {
-		if (((esp - len) & 0xFFFF) >= cpu->ss.desc.limit) {
-			i80386_exception(cpu, EXCEPTION_GP);
-			return;
-		}
-	}
+	uint32_t old_esp = get_stack_pointer(cpu);
+	uint32_t len = (16 << cpu->operand_size);
 
 	/* lock raises #UD */
 	if (cpu->lock_prefix) {
 		i80386_exception(cpu, EXCEPTION_UD);
-		return;
-	}
+			return;
+		}
+
+	if (old_esp - len >= cpu->ss.desc.limit) {
+			i80386_exception(cpu, EXCEPTION_GP);
+			return;
+		}
 
 	if (cpu->operand_size) {
 		push_dword(cpu, cpu->eax);
 		push_dword(cpu, cpu->ecx);
 		push_dword(cpu, cpu->edx);
 		push_dword(cpu, cpu->ebx);
-		push_dword(cpu, esp); /* Push OLD esp */
+		push_dword(cpu, old_esp); /* Push OLD esp */
 		push_dword(cpu, cpu->ebp);
 		push_dword(cpu, cpu->esi);
 		push_dword(cpu, cpu->edi);
@@ -2970,7 +2833,7 @@ static void pusha(I80386* cpu) {
 		push_word(cpu, cpu->cx);
 		push_word(cpu, cpu->dx);
 		push_word(cpu, cpu->bx);
-		push_word(cpu, esp & 0xFFFF); /* Push OLD sp */
+		push_word(cpu, old_esp & 0xFFFF); /* Push OLD sp */
 		push_word(cpu, cpu->bp);
 		push_word(cpu, cpu->si);
 		push_word(cpu, cpu->di);
@@ -2978,8 +2841,8 @@ static void pusha(I80386* cpu) {
 }
 static void popa(I80386* cpu) {
 	/* pop all - popa - (61) b01100001 */
-	uint32_t esp = cpu->esp;
-	uint32_t len = (0x10 << cpu->operand_size) - 2;
+	uint32_t esp = get_stack_pointer(cpu);
+	uint32_t len = (16 << cpu->operand_size) - 2;
 
 	/* lock raises #UD */
 	if (cpu->lock_prefix) {
@@ -2987,35 +2850,26 @@ static void popa(I80386* cpu) {
 		return;
 	}
 
-	if (cpu->address_size) {
-		if ((esp + len) >= cpu->ss.desc.limit) {
+	if (esp + len >= cpu->ss.desc.limit) {
 			i80386_exception(cpu, EXCEPTION_SS);
 			return;
 		}
-	}
-	else {
-		if (((esp + len) & 0xFFFF) >= cpu->ss.desc.limit) {
-			i80386_exception(cpu, EXCEPTION_SS);
-			return;
-		}
-	}
 
 	if (cpu->operand_size) {		
 		pop_dword(cpu, &cpu->edi);
 		pop_dword(cpu, &cpu->esi);
 		pop_dword(cpu, &cpu->ebp);
-		pop_dword(cpu, &esp); /* discard esp */
+		inc_stack_pointer(cpu, 4); /* discard esp */
 		pop_dword(cpu, &cpu->ebx);
 		pop_dword(cpu, &cpu->edx);
 		pop_dword(cpu, &cpu->ecx);
 		pop_dword(cpu, &cpu->eax);
 	}
 	else {
-		uint16_t sp = 0;
 		pop_word(cpu, &cpu->di);
 		pop_word(cpu, &cpu->si);
 		pop_word(cpu, &cpu->bp);
-		pop_word(cpu, &sp); /* discard sp */
+		inc_stack_pointer(cpu, 2); /* discard sp */
 		pop_word(cpu, &cpu->bx);
 		pop_word(cpu, &cpu->dx);
 		pop_word(cpu, &cpu->cx);
@@ -3061,6 +2915,10 @@ static void enter(I80386* cpu) {
 	/* Enter proceedure - enter Iw,Ib - (C8) b11001000 */
 	uint16_t op1 = 0;
 	uint8_t op2 = 0;
+	uint32_t offset = 0;
+	uint32_t sp = 0;
+	uint8_t level = 0;
+	uint32_t frame_ptr = 0;
 
 	/* lock raises #UD */
 	if (cpu->lock_prefix) {
@@ -3075,25 +2933,24 @@ static void enter(I80386* cpu) {
 		return;
 	}
 
-	cpu->effective_address.stack_address = 1;
+	sp = get_stack_pointer(cpu);
+	level = op2 & 0x1F;
 
 	if (cpu->operand_size) {
-		uint32_t ebp = cpu->ebp;
-		uint16_t sp = cpu->sp;
-		uint8_t level = op2 % 32;
+		uint32_t stack_dword = 0;
 
 		sp -= 4;
-		if (!write_dword_sreg(cpu, SEG_SS, sp, ebp)) {
+		if (!write_dword_sreg(cpu, SEG_SS, sp, cpu->ebp)) {
 			return;
 		}
 
-		uint32_t frame_ptr = sp;
-		uint32_t stack_dword = 0;
+		frame_ptr = sp;
+		offset = get_stack_offset(cpu, cpu->ebp);
 
 		if (level > 0) {
 			for (int i = 0; i < level - 1; ++i) {
-				ebp -= 4;
-				if (!read_dword_sreg(cpu, SEG_SS, ebp & 0xFFFF, &stack_dword)) {
+				offset -= 4;
+				if (!read_dword_sreg(cpu, SEG_SS, offset, &stack_dword)) {
 					return;
 				}
 
@@ -3110,24 +2967,23 @@ static void enter(I80386* cpu) {
 		}
 
 		cpu->ebp = frame_ptr;
-		cpu->esp = (sp - op1) & 0xFFFF;
+		set_stack_pointer(cpu, sp - op1);
 	}
 	else {
-		uint16_t bp = cpu->bp;
-		uint16_t sp = cpu->sp;
-		uint8_t level = op2 % 32;
+		uint16_t stack_word = 0;
+
 		sp -= 2;
-		if (!write_word_sreg(cpu, SEG_SS, sp, bp)) {
+		if (!write_word_sreg(cpu, SEG_SS, sp, cpu->bp)) {
 			return;
 		}
 
-		uint16_t frame_ptr = sp;
-		uint16_t stack_word = 0;
+		frame_ptr = sp;
+		offset = get_stack_offset(cpu, cpu->bp);
 
 		if (level > 0) {
 			for (int i = 0; i < level - 1; ++i) {
-				bp -= 2;
-				if (!read_word_sreg(cpu, SEG_SS, bp, &stack_word)) {
+				offset -= 2;
+				if (!read_word_sreg(cpu, SEG_SS, offset, &stack_word)) {
 					return;
 				}
 
@@ -3138,17 +2994,18 @@ static void enter(I80386* cpu) {
 			}
 
 			sp -= 2;
-			if (!write_word_sreg(cpu, SEG_SS, sp, frame_ptr)) {
+			if (!write_word_sreg(cpu, SEG_SS, sp, frame_ptr & 0xFFFF)) {
 				return;
 			}
 		}
 
-		cpu->bp = frame_ptr;
-		cpu->sp = sp - op1;
+		cpu->bp = frame_ptr & 0xFFFF;
+		set_stack_pointer(cpu, sp - op1);
 	}
 }
 static void leave(I80386* cpu) {
 	/* Leave procedure - leave - (C9) b11001001 */
+	uint32_t offset = 0;
 
 	/* lock raises #UD */
 	if (cpu->lock_prefix) {
@@ -3157,19 +3014,21 @@ static void leave(I80386* cpu) {
 	}
 
 	if (cpu->operand_size) {
-		if (cpu->bp > cpu->ss.desc.limit - 3U) {
+		offset = get_stack_offset(cpu, cpu->ebp);
+		if (offset > cpu->ss.desc.limit - 3U) {
 			i80386_exception(cpu, EXCEPTION_SS);
 			return;
 		}
-		cpu->esp = cpu->bp;
+		set_stack_pointer(cpu, cpu->ebp);
 		pop_dword(cpu, &cpu->ebp);
 	}
 	else {
-		if (cpu->bp > cpu->ss.desc.limit) {
+		offset = get_stack_offset(cpu, cpu->bp);
+		if (offset > cpu->ss.desc.limit - 1U) {
 			i80386_exception(cpu, EXCEPTION_SS);
 			return;
 		}
-		cpu->esp = cpu->bp;
+		set_stack_pointer(cpu, cpu->bp);
 		pop_word(cpu, &cpu->bp);
 	}
 }
@@ -3847,7 +3706,7 @@ static void far_jmp_real_mode(I80386* cpu, uint16_t selector, uint32_t offset) {
 }
 static void far_call_protected_mode(I80386* cpu, uint16_t selector, uint32_t offset) {
 	I80386_DESCRIPTOR_TABLE_ENTRY entry = { 0 };
-	uint32_t final_esp = cpu->esp;
+	uint32_t final_esp = get_stack_pointer(cpu);
 
 	if (!i80386_read_descriptor_table_entry(cpu, selector, &entry)) {
 		return;
@@ -3880,15 +3739,9 @@ static void far_call_protected_mode(I80386* cpu, uint16_t selector, uint32_t off
 			return;
 		}
 		cpu->eip = offset;
-
-		if (cpu->address_size) {
-			cpu->esp = final_esp;
+		set_stack_pointer(cpu, final_esp);
 		}
 		else {
-			cpu->esp = final_esp & 0xFFFF;
-		}
-	}
-	else {
 		switch (entry.ar.type) {
 			case I80386_GATE_TYPE_CALL_286:
 			case I80386_GATE_TYPE_CALL_386:
@@ -3904,7 +3757,7 @@ static void far_call_protected_mode(I80386* cpu, uint16_t selector, uint32_t off
 	}
 }
 static void far_call_real_mode(I80386* cpu, uint16_t selector, uint32_t offset) {
-	uint32_t final_esp = cpu->esp;
+	uint32_t final_esp = get_stack_pointer(cpu);
 	if (!push_word_at(cpu, &final_esp, cpu->cs.selector)) {
 		return;
 	}
@@ -3925,14 +3778,8 @@ static void far_call_real_mode(I80386* cpu, uint16_t selector, uint32_t offset) 
 		return;
 	}
 	cpu->eip = offset;
-
-	if (cpu->address_size) {
-		cpu->esp = final_esp;
+	set_stack_pointer(cpu, final_esp);
 	}
-	else {
-		cpu->esp = final_esp & 0xFFFF;
-	}
-}
 
 static void jmp_intra_direct_short(I80386* cpu) {
 	/* jmp Jb - (EB) b11101011 */
@@ -4231,7 +4078,7 @@ static void ret_intra(I80386* cpu) {
 	/* ret/retd <Iw> (C2/C3) b1100001E */
 	uint32_t eip = 0;
 	uint16_t frame = 0;
-	uint32_t final_esp = cpu->esp;
+	uint32_t sp = get_stack_pointer(cpu);
 
 	/* lock raises #UD */
 	if (cpu->lock_prefix) {
@@ -4240,13 +4087,13 @@ static void ret_intra(I80386* cpu) {
 	}
 
 	if (cpu->operand_size) {
-		if (!pop_dword_at(cpu, &final_esp, &eip)) {
+		if (!pop_dword_at(cpu, &sp, &eip)) {
 			return;
 		}
 	}
 	else {
 		uint16_t ip = 0;
-		if (!pop_word_at(cpu, &final_esp, &ip)) {
+		if (!pop_word_at(cpu, &sp, &ip)) {
 			return;
 		}
 		eip = ip; /* clear upper 16bits */
@@ -4265,18 +4112,13 @@ static void ret_intra(I80386* cpu) {
 	}
 
 	/* commit register values */
-	if (cpu->address_size) {
-		cpu->esp = (final_esp + frame);
-	}
-	else {
-		cpu->esp = (final_esp + frame) & 0xFFFF;
-	}
+	set_stack_pointer(cpu, sp + frame);
 	cpu->eip = eip;
 }
 static void ret_inter(I80386* cpu) {
 	/* retf/retfd <Iw> (CA/CB) b1100101E */
 	uint32_t offset = 0;
-	uint32_t final_esp = cpu->esp;
+	uint32_t final_esp = get_stack_pointer(cpu);
 	uint16_t selector = 0;
 	uint16_t frame = 0;
 	I80386_SEGMENT_REGISTER sreg = { 0 };
@@ -4287,11 +4129,15 @@ static void ret_inter(I80386* cpu) {
 		return;
 	}
 
-	if (cpu->operand_size) {
-		if (!pop_dword_at(cpu, &final_esp, &offset)) {
+	/* fetch frame word count */
+	if (!(cpu->opcode & 0x1)) {
+		if (!fetch_word(cpu, &frame)) {
 			return;
 		}
-		if (!pop_word_align_at(cpu, &final_esp, &selector)) {
+	}
+
+	if (cpu->operand_size) {
+		if (!pop_dword_at(cpu, &final_esp, &offset)) {
 			return;
 		}
 	}
@@ -4301,10 +4147,11 @@ static void ret_inter(I80386* cpu) {
 			return;
 		}
 		offset = ip;
+	}
+
 		if (!pop_word_at(cpu, &final_esp, &selector)) {
 			return;
 		}
-	}
 
 	if (!cpu->msw.pe) {
 		/* Real mode */
@@ -4316,24 +4163,13 @@ static void ret_inter(I80386* cpu) {
 	}
 	else {
 		/* Protected mode */
-		uint16_t stack_word = 0;
-		uint8_t rpl = 0;
+		uint8_t rpl = selector & 0x3;
 
 		if (cpu->operand_size) {
 			/* Third word on stack must be within stack limits */
-			stack_peek_word(cpu, 2, &stack_word);
-			if (stack_word > cpu->ss.desc.limit) {
-				i80386_exception(cpu, EXCEPTION_SS);
-				return;
-			}
 		}
 		else {
 			/* Second word on stack must be within stack limits */
-			stack_peek_word(cpu, 1, &stack_word);
-			if (stack_word > cpu->ss.desc.limit) {
-				i80386_exception(cpu, EXCEPTION_SS);
-				return;
-			}
 		}
 
 		/* Return selector RPL must be >= CPL */
@@ -4352,23 +4188,10 @@ static void ret_inter(I80386* cpu) {
 		return;
 	}
 
-	/* fetch frame word count */
-	if (!(cpu->opcode & 0x1)) {
-		if (!fetch_word(cpu, &frame)) {
-			return;
-		}
-	}
-
 	/* commit final register values */
+	set_stack_pointer(cpu, final_esp + frame);
 	i80386_copy_segment_descriptor(&cpu->cs, &sreg);
 	cpu->eip = offset;
-
-	if (cpu->address_size) {
-		cpu->esp = (final_esp + frame);
-	}
-	else {
-		cpu->esp = (final_esp + frame) & 0xFFFF;
-	}
 }
 
 static void mov_rm_imm(I80386* cpu) {
