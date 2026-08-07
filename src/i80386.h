@@ -65,6 +65,7 @@
 #define SEG_GS 5
 #define SEG_LDT 6
 #define SEG_TR 7
+#define SEG_CS_INT 8
 
 #define I80386_REGISTER_COUNT         8
 #define I80386_SEGMENT_COUNT          6

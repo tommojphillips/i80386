@@ -52,6 +52,9 @@
 #define SR_TYPE_TSS    5
 #define SR_TYPE_SYS    6
 
+#define SR_LOAD_NORMAL   0
+#define SR_LOAD_INT_GATE 1
+
 void i80386_exception(I80386* cpu, uint8_t exception);
 void i80386_exception_code(I80386* cpu, uint8_t exception, uint16_t code);
 void i80386_page_fault(I80386* cpu, uint32_t address, int present, int is_write);
@@ -1768,7 +1771,7 @@ static int i80386_int_gate(I80386* cpu, const I80386_GATE* gate, int interrupt_t
 	}
 
 	/* commit register values */
-	if (!i80386_load_segment_register(cpu, &cpu->cs, SEG_CS, gate->selector)) {
+	if (!i80386_load_segment_register(cpu, &cpu->cs, SEG_CS_INT, gate->selector)) {
 		return 0;
 	}
 	if (target.ar.dpl < cpl) {
@@ -7636,15 +7639,16 @@ int i80386_load_segment_register(I80386* cpu, I80386_SEGMENT_REGISTER* sreg, int
 	else {
 		/* Protected mode */
 		int sr_type = 0;
+		int sr_load = SR_LOAD_NORMAL;
 		I80386_DESCRIPTOR_TABLE_ENTRY entry = { 0 };
 		uint8_t	rpl = selector & 0x3;
 		uint16_t index = selector & 0xFFF8;
 
-		if (sreg_index < 0 || sreg_index >= I80386_SEGMENT_COUNT) {
-			return 0;
+		if (sreg_index == SEG_CS_INT) {
+			sr_type = SR_TYPE_CODE;
+			sr_load = SR_LOAD_INT_GATE;
 		}
-
-		if (sreg_index == SEG_CS) {
+		else if (sreg_index == SEG_CS) {
 			sr_type = SR_TYPE_CODE;
 		}
 		else if (sreg_index == SEG_SS) {
@@ -7735,11 +7739,16 @@ int i80386_load_segment_register(I80386* cpu, I80386_SEGMENT_REGISTER* sreg, int
 						return 0;
 					}
 
+					/* INT Gate ignores rpl check */
+					if (sr_load != SR_LOAD_INT_GATE) {
 					/* RPL must be >= CPL */
 					if (rpl < cpu->cpl) {
 						i80386_exception_code(cpu, EXCEPTION_GP, selector);
 						return 0;
 					}
+					}
+
+					cpu->cpl = entry.ar.dpl;
 				}
 				break;
 			case SR_TYPE_STACK:
