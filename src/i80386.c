@@ -4476,18 +4476,20 @@ static void mov_cr(I80386* cpu) {
 	}
 
 	if (D) {
+		uint32_t reg = reg32_read(cpu, cpu->modrm.rm);
+
 		/* reloading CR3 flushes the TLB */
-		if (cpu->modrm.reg == 3) {
+		if (cpu->modrm.reg == REG_CR3) {
 			i80386_flush_tlb(cpu);
 		}
 		/* changing PG bit in CR0 flushes the TLB */
-		if (cpu->modrm.reg == 0 && (cpu->control_registers[cpu->modrm.reg] ^ cpu->general_registers[cpu->modrm.rm].r32) & 0x80000000) {
+		if (cpu->modrm.reg == REG_CR0 && (cpu->control_registers[cpu->modrm.reg] ^ reg) & 0x80000000) {
 			i80386_flush_tlb(cpu);
 		}
-		cpu->control_registers[cpu->modrm.reg] = cpu->general_registers[cpu->modrm.rm].r32;
+		cpu->control_registers[cpu->modrm.reg] = reg;
 	}
 	else {
-		cpu->general_registers[cpu->modrm.rm].r32 = cpu->control_registers[cpu->modrm.reg];
+		reg32_write(cpu, cpu->modrm.rm, cpu->control_registers[cpu->modrm.reg]);
 	}
 }
 static void mov_dr(I80386* cpu) {
@@ -4515,10 +4517,10 @@ static void mov_dr(I80386* cpu) {
 	}
 
 	if (D) {
-		cpu->debug_registers[cpu->modrm.reg] = cpu->general_registers[cpu->modrm.rm].r32;
+		cpu->debug_registers[cpu->modrm.reg] = reg32_read(cpu, cpu->modrm.rm);
 	}
 	else {
-		cpu->general_registers[cpu->modrm.rm].r32 = cpu->debug_registers[cpu->modrm.reg];
+		reg32_write(cpu, cpu->modrm.rm, cpu->debug_registers[cpu->modrm.reg]);
 	}
 }
 static void mov_tr(I80386* cpu) {
@@ -4546,10 +4548,10 @@ static void mov_tr(I80386* cpu) {
 	}
 
 	if (D) {
-		cpu->test_registers[cpu->modrm.reg] = cpu->general_registers[cpu->modrm.rm].r32;
+		cpu->test_registers[cpu->modrm.reg] = reg32_read(cpu, cpu->modrm.rm);
 	}
 	else {
-		cpu->general_registers[cpu->modrm.rm].r32 = cpu->test_registers[cpu->modrm.reg];
+		reg32_write(cpu, cpu->modrm.rm, cpu->test_registers[cpu->modrm.reg]);
 	}
 }
 static void movzx(I80386* cpu) {
