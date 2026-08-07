@@ -1688,14 +1688,15 @@ static int i80386_stack_switch(I80386* cpu, int dpl, int param_count, uint8_t ty
 			}
 			break;
 	}
+
 	return 1;
 }
-static int i80386_int_gate(I80386* cpu, const I80386_GATE* gate, int interrupt_type) {
+static int i80386_int_gate(I80386* cpu, uint8_t vector, const I80386_GATE* gate, int interrupt_type) {
 	I80386_DESCRIPTOR_TABLE_ENTRY target = { 0 };
-	uint8_t rpl = 0;
-	uint8_t cpl = 0;
-	uint32_t final_esp = cpu->esp;
+	uint32_t final_esp = get_stack_pointer(cpu);
 	I80386_SEGMENT_REGISTER sreg = { 0 };
+	int has_error_code = 0;
+	int privilege_change = 0;
 
 	if (gate->present == 0) {
 		i80386_exception_code(cpu, EXCEPTION_NP, gate->selector);
@@ -1707,11 +1708,8 @@ static int i80386_int_gate(I80386* cpu, const I80386_GATE* gate, int interrupt_t
 		return 0;
 	}
 
-	rpl = gate->selector & 3;
-	cpl = cpu->cpl > rpl ? cpu->cpl : rpl;
-
-	/* Hardware interrupts ignore gate DPL */
-	if (interrupt_type == I80386_INTERRUPT_TYPE_SOFTWARE && cpl > gate->dpl) {
+	/* Hardware interrupts ignore gate DPL check */
+	if (interrupt_type == I80386_INTERRUPT_TYPE_SOFTWARE && cpu->cpl > gate->dpl) {
 		i80386_exception_code(cpu, EXCEPTION_GP, 0);
 		return 0;
 	}
@@ -1719,20 +1717,27 @@ static int i80386_int_gate(I80386* cpu, const I80386_GATE* gate, int interrupt_t
 	if (!i80386_read_descriptor_table_entry(cpu, gate->selector, &target)) {
 		return 0;
 	}
+
+	/* Must be present */
 	if (!target.ar.present) {
 		i80386_exception_code(cpu, EXCEPTION_NP, gate->selector);
 		return 0;
 	}
+	/* Must be code/data descriptor */
 	if (!target.ar.s) {
 		i80386_exception_code(cpu, EXCEPTION_GP, gate->selector);
 		return 0;
 	}
+	/* Must be executable */
 	if (!target.ar.e) {
 		i80386_exception_code(cpu, EXCEPTION_GP, gate->selector);
 		return 0;
 	}
 
-	if (target.ar.dpl < cpl) {
+	/* Non-conforming code segment with DPL < CPL triggers privilege elevation */
+	privilege_change = !target.ar.conforming &&	target.ar.dpl < cpu->cpl;
+
+	if (privilege_change) {
 		/* switch stacks */
 		if (!i80386_stack_switch(cpu, target.ar.dpl, 0, gate->type, &sreg, &final_esp)) {
 			return 0;
@@ -1740,6 +1745,17 @@ static int i80386_int_gate(I80386* cpu, const I80386_GATE* gate, int interrupt_t
 	}
 	else {
 		i80386_copy_segment_descriptor(&sreg, &cpu->ss);
+	}
+
+	switch (vector) {
+		case EXCEPTION_DF:
+		case EXCEPTION_TS:
+		case EXCEPTION_NP:
+		case EXCEPTION_SS:
+		case EXCEPTION_GP:
+		case EXCEPTION_PF:
+			has_error_code = 1;
+			break;
 	}
 
 	/* Push frame */
@@ -1755,6 +1771,12 @@ static int i80386_int_gate(I80386* cpu, const I80386_GATE* gate, int interrupt_t
 		if (!push_word_at(cpu, &final_esp, cpu->ip)) {
 			return 0;
 		}
+		if (has_error_code) {
+			final_esp -= 2;
+			if (!write_word_logical(cpu, sreg.desc.base, final_esp, cpu->exception.code)) {
+				return 0;
+	}
+		}
 	}
 	else if (gate->type == I80386_GATE_TYPE_INT_386 || gate->type == I80386_GATE_TYPE_TRAP_386) {
 		final_esp -= 4;
@@ -1768,13 +1790,19 @@ static int i80386_int_gate(I80386* cpu, const I80386_GATE* gate, int interrupt_t
 		if (!push_dword_at(cpu, &final_esp, cpu->eip)) {
 			return 0;
 		}
+		if (has_error_code) {
+			final_esp -= 4;
+			if (!write_dword_logical(cpu, sreg.desc.base, final_esp, cpu->exception.code)) {
+				return 0;
+	}
+		}
 	}
 
 	/* commit register values */
 	if (!i80386_load_segment_register(cpu, &cpu->cs, SEG_CS_INT, gate->selector)) {
 		return 0;
 	}
-	if (target.ar.dpl < cpl) {
+	if (privilege_change) {
 		i80386_copy_segment_descriptor(&cpu->ss, &sreg);
 	}
 	set_stack_pointer(cpu, final_esp);
@@ -1801,6 +1829,7 @@ static int i80386_call_gate(I80386* cpu, const I80386_DESCRIPTOR_TABLE_ENTRY* en
 	I80386_DESCRIPTOR_TABLE_ENTRY target = { 0 };
 	uint32_t new_esp = 0;
 	I80386_SEGMENT_REGISTER sreg = { 0 };
+	int privilege_change = 0;
 
 	call_gate.qword = entry->qword;
 
@@ -1822,20 +1851,27 @@ static int i80386_call_gate(I80386* cpu, const I80386_DESCRIPTOR_TABLE_ENTRY* en
 	if (!i80386_read_descriptor_table_entry(cpu, call_gate.selector, &target)) {
 		return 0;
 	}
+
+	/* Must be present */
 	if (!target.ar.present) {
 		i80386_exception_code(cpu, EXCEPTION_NP, selector);
 		return 0;
 	}
+	/* Must be code/data descriptor */
 	if (!target.ar.s) {
 		i80386_exception_code(cpu, EXCEPTION_GP, selector);
 		return 0;
 	}
+	/* Must be executable */
 	if (!target.ar.e) {
 		i80386_exception_code(cpu, EXCEPTION_GP, selector);
 		return 0;
 	}
 
-	if (target.ar.dpl < cpl) {
+	/* Non-conforming code segment with DPL < CPL triggers privilege elevation */
+	privilege_change = !target.ar.conforming && target.ar.dpl < cpu->cpl;
+
+	if (privilege_change) {
 		/* switch stacks */
 		if (!i80386_stack_switch(cpu, target.ar.dpl, call_gate.param_count, call_gate.type, &sreg, &new_esp)) {
 			return 0;
@@ -1863,10 +1899,9 @@ static int i80386_call_gate(I80386* cpu, const I80386_DESCRIPTOR_TABLE_ENTRY* en
 		cpu->eip = call_gate.offset_lo | (call_gate.offset_hi << 16);
 	}
 
-	if (target.ar.dpl < cpl) {
+	if (privilege_change) {
 		i80386_copy_segment_descriptor(&cpu->ss, &sreg);
 	}
-	cpu->cpl = target.ar.dpl;
 	return 1;
 }
 static int i80386_task_gate(I80386* cpu, const I80386_DESCRIPTOR_TABLE_ENTRY* entry, I80386_TASK_SWITCH_REASON reason) {
@@ -2272,7 +2307,7 @@ void i80386_int(I80386* cpu, uint8_t vector, int interrupt_type) {
 			case I80386_GATE_TYPE_INT_386:
 			case I80386_GATE_TYPE_TRAP_286:
 			case I80386_GATE_TYPE_TRAP_386:
-				i80386_int_gate(cpu, &gate, interrupt_type);
+				i80386_int_gate(cpu, vector, &gate, interrupt_type);
 				break;
 			default:
 				i80386_exception_code(cpu, EXCEPTION_GP, 0);
