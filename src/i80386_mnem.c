@@ -38,12 +38,8 @@
 #define IP  (mnem->offset + mnem->counter)
 #define EIP  (mnem->offset32 + mnem->counter)
 
-#define SP mnem->state->sp   /* stack pointer 16bit register */
-#define BP mnem->state->bp   /* base pointer 16bit register */
-#define SI mnem->state->si   /* src index 16bit register */
-#define DI mnem->state->di   /* dest index 16bit register */
-
-#define SS mnem->state->ss.selector  /* stack segment register */
+#define SP mnem->state->sp           /* stack pointer 16bit register */
+#define SS mnem->state->ss.desc.base /* stack segment register */
 
 #define I80386_OPCODE mnem->opcode
 #include "opcode_bits.h"
