@@ -65,6 +65,18 @@ static void protected_mode(I80386* cpu) {
 	memcpy(&ram[0x2068], "\x00\x30\x08\x00\x00\x8e\x00\x00", 8);
 	memcpy(&ram[0x2070], "\x10\x30\x08\x00\x00\x8e\x00\x00", 8);
 }
+static void ring3(I80386* cpu) {
+	protected_mode(cpu);
+	cpu->cpl = 3;
+	cpu->cs.selector = 0x1B;
+	cpu->cs.desc.ar.dpl = 3;
+	cpu->ss.selector = 0x23;
+	cpu->ss.desc.ar.dpl = 3;
+	cpu->ss.desc.base = 0x8000;
+	cpu->esp = 0x800;
+	cpu->tss.stacks[0].ss = 16;
+	cpu->tss.stacks[0].esp = 0x1000;
+}
 static void paging(I80386* cpu) {
 	cpu->cr3 = 0xA000;
 	write32(0xA000, 0xB007);
@@ -170,11 +182,50 @@ static int test_descriptors(void) {
 	}
 	return 0;
 }
+static int test_gates(void) {
+	I80386 cpu;
+	ring3(&cpu);
+	paging(&cpu);
+	CHECK(!i80386_load_segment_register(&cpu, &cpu.ds, SEG_DS, 0x10));
+	CHECK(cpu.cpl == 0 && cpu.ss.selector == 16 && cpu.cs.selector == 8);
+	CHECK(cpu.esp == 0xFE8 && cpu.eip == 0x3000);
+	CHECK(read32(0x5FE8) == 16 && read32(0x5FEC) == 0x4000);
+	CHECK(read32(0x5FF0) == 0x1B && read32(0x5FF4) == 2);
+	CHECK(read32(0x5FF8) == 0x800 && read32(0x5FFC) == 0x23);
+	CHECK(read32(0x8FEC) == 0);
+
+	ring3(&cpu);
+	ram[0x206D] = 0xE7;
+	memcpy(&ram[0x4000], "\xcd\x0d", 2);
+	i80386_execute(&cpu);
+	CHECK(cpu.eip == 0x3000 && cpu.esp == 0xFF6);
+	CHECK(read32(0x5FF6) == 0x001B4002 && read32(0x5FFA) == 0x08000002);
+
+	ring3(&cpu);
+	memcpy(&ram[0x1028], "\x00\x30\x08\x00\x02\xec\x00\x00", 8);
+	memcpy(&ram[0x4000], "\x9a\x00\x00\x2b\x00", 5);
+	/* The first parameter straddles two non-contiguous user pages */
+	paging(&cpu);
+	write32(0xB010, 0x4007);
+	write32(0xB020, 0x8007);
+	write32(0xB024, 0xC007);
+	cpu.esp = 0xFFE;
+	memcpy(&ram[0x8FFE], "\x78\x56", 2);
+	memcpy(&ram[0xC000], "\x34\x12", 2);
+	write32(0xC002, 0x9ABCDEF0);
+	i80386_execute(&cpu);
+	CHECK(cpu.eip == 0x3000 && cpu.esp == 0xFE8);
+	CHECK(read32(0x5FE8) == 0x4005 && read32(0x5FEC) == 0x1B);
+	CHECK(read32(0x5FF0) == 0x12345678 && read32(0x5FF4) == 0x9ABCDEF0);
+	CHECK(read32(0x5FF8) == 0xFFE && read32(0x5FFC) == 0x23);
+	return 0;
+}
 int main(void) {
 	CHECK(!test_fetch());
 	CHECK(!test_bits());
 	CHECK(!test_segments());
 	CHECK(!test_descriptors());
+	CHECK(!test_gates());
 	puts("i80386 regression tests passed");
 	return 0;
 }

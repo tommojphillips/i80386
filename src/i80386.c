@@ -1607,129 +1607,160 @@ static int pop_dword_at(I80386* cpu, uint32_t* offset, uint32_t* value) {
 }
 
 /* Gate functions */
-static int i80386_stack_switch(I80386* cpu, int dpl, int param_count, uint8_t type, I80386_SEGMENT_REGISTER* new_ss, uint32_t* new_esp) {
-	/* switch stacks */
-	uint16_t old_selector = cpu->ss.selector;
-	uint32_t old_base = cpu->ss.desc.base;
-	uint32_t old_esp = get_stack_pointer(cpu);
+static int i80386_gate_stack(I80386* cpu, uint8_t dpl, I80386_SEGMENT_REGISTER* ss) {
+	I80386_DESCRIPTOR_TABLE_ENTRY entry = { 0 };
+	uint16_t selector = cpu->tss.stacks[dpl].ss;
+	uint16_t id = selector & 0xFFFC;
+	uint32_t limit = (selector & 4) ? cpu->ldtr.desc.limit : cpu->gdtr.limit;
 
-	if ((cpu->tss.stacks[dpl].ss & 0xFFF8) == 0) {
-		i80386_exception_code(cpu, EXCEPTION_SS, 0);
+	if (!id || (selector & 3) != dpl || (selector & 0xFFF8) + 7U > limit) {
+		i80386_exception_code(cpu, EXCEPTION_TS, id);
 		return 0;
 	}
-
-	if (!i80386_load_segment_register(cpu, new_ss, SEG_SS, cpu->tss.stacks[dpl].ss)) {
+	if (!i80386_read_descriptor_table_entry(cpu, selector, &entry)) {
 		return 0;
 	}
-	*new_esp = cpu->tss.stacks[dpl].esp;
-
-	cpu->effective_address.stack_address = 1;
-
-	switch (type) {
-		case I80386_GATE_TYPE_CALL_286:
-			*new_esp = (*new_esp) - 2;
-			if (!write_word_logical(cpu, new_ss->desc.base, *new_esp, old_selector)) {
-				return 0;
-			}
-			*new_esp = (*new_esp) - 2;
-			if (!write_word_logical(cpu, new_ss->desc.base, *new_esp, old_esp & 0xFFFF)) {
-				return 0;
-			}
-			if (param_count > 0) {
-				for (int i = param_count - 1; i >= 0; --i) {
-					uint16_t v = 0;
-					if (!read_word_logical(cpu, old_base, old_esp + (i * 2), &v)) {
-						return 0;
-					}
-					*new_esp = (*new_esp) - 2;
-					if (!write_word_logical(cpu, new_ss->desc.base, *new_esp, v)) {
-						return 0;
-					}
-				}
-			}
-			break;
-		case I80386_GATE_TYPE_CALL_386:
-			*new_esp = (*new_esp) - 4;
-			if (!write_word_logical(cpu, new_ss->desc.base, *new_esp, old_selector)) {
-				return 0;
-			}
-			*new_esp = (*new_esp) - 4;
-			if (!write_dword_logical(cpu, new_ss->desc.base, *new_esp, old_esp)) {
-				return 0;
-			}
-			if (param_count > 0) {
-				for (int i = param_count - 1; i >= 0; --i) {
-					uint32_t v = 0;
-					if (!read_dword_logical(cpu, old_base, old_esp + (i * 4), &v)) {
-						return 0;
-					}
-					*new_esp = (*new_esp) - 4;
-					if (!write_dword_logical(cpu, new_ss->desc.base, *new_esp, v)) {
-						return 0;
-					}
-				}
-			}
-			break;
+	if (!entry.ar.s || entry.ar.e || !entry.ar.rw || entry.ar.dpl != dpl) {
+		i80386_exception_code(cpu, EXCEPTION_TS, id);
+		return 0;
 	}
-
+	if (!entry.ar.present) {
+		i80386_exception_code(cpu, EXCEPTION_SS, id);
+		return 0;
+	}
+	ss->selector = selector;
+	i80386_update_segment_descriptor_cache(&entry, &ss->desc);
 	return 1;
 }
-static int i80386_int_gate(I80386* cpu, uint8_t vector, const I80386_GATE* gate, int interrupt_type) {
-	I80386_DESCRIPTOR_TABLE_ENTRY target = { 0 };
-	uint32_t final_esp = get_stack_pointer(cpu);
-	I80386_SEGMENT_REGISTER sreg = { 0 };
-	int has_error_code = 0;
-	int privilege_change = 0;
-
-	if (gate->present == 0) {
-		i80386_exception_code(cpu, EXCEPTION_NP, gate->selector);
-		return 0;
-	}
-	
-	if ((gate->selector & 0xFFF8) == 0) {
-		i80386_exception_code(cpu, EXCEPTION_GP, 0);
-		return 0;
-	}
-
-	/* Hardware interrupts ignore gate DPL check */
-	if (interrupt_type == I80386_INTERRUPT_TYPE_SOFTWARE && cpu->cpl > gate->dpl) {
-		i80386_exception_code(cpu, EXCEPTION_GP, 0);
-		return 0;
-	}
-
-	if (!i80386_read_descriptor_table_entry(cpu, gate->selector, &target)) {
-		return 0;
-	}
-
-	/* Must be present */
-	if (!target.ar.present) {
-		i80386_exception_code(cpu, EXCEPTION_NP, gate->selector);
-		return 0;
-	}
-	/* Must be code/data descriptor */
-	if (!target.ar.s) {
-		i80386_exception_code(cpu, EXCEPTION_GP, gate->selector);
-		return 0;
-	}
-	/* Must be executable */
-	if (!target.ar.e) {
-		i80386_exception_code(cpu, EXCEPTION_GP, gate->selector);
-		return 0;
-	}
-
-	/* Non-conforming code segment with DPL < CPL triggers privilege elevation */
-	privilege_change = !target.ar.conforming &&	target.ar.dpl < cpu->cpl;
-
-	if (privilege_change) {
-		/* switch stacks */
-		if (!i80386_stack_switch(cpu, target.ar.dpl, 0, gate->type, &sreg, &final_esp)) {
+static int i80386_gate_frame(I80386* cpu, const I80386_SEGMENT_REGISTER* ss, uint32_t* esp, const uint32_t* frame, int count, int size, uint8_t dpl) {
+	/* Validate the entire frame before writing to the destination stack */
+	uint32_t addresses[35 * 4];
+	uint32_t sp = *esp;
+	for (int i = 0; i < count; ++i) {
+		sp -= size;
+		if (!ss->desc.ar.big) {
+			sp &= 0xFFFF;
+		}
+		if (!segment_bounds(&ss->desc, sp, size)) {
+			i80386_exception_code(cpu, EXCEPTION_SS, 0);
+			return 0;
+		}
+		if (!translate_bytes(cpu, ss->desc.base + sp, size, 1, dpl == 3, &addresses[i * size])) {
 			return 0;
 		}
 	}
-	else {
-		i80386_copy_segment_descriptor(&sreg, &cpu->ss);
+	for (int i = 0; i < count; ++i) {
+		for (int j = 0; j < size; ++j) {
+			write_byte_physical(cpu, addresses[i * size + j], (uint8_t)(frame[i] >> (8 * j)));
+		}
+	}
+	*esp = sp;
+	return 1;
+}
+static int i80386_enter_gate(I80386* cpu, const I80386_GATE* gate, int has_error_code) {
+	I80386_DESCRIPTOR_TABLE_ENTRY entry = { 0 };
+	I80386_SEGMENT_REGISTER cs = { 0 };
+	I80386_SEGMENT_REGISTER ss = cpu->ss;
+	uint16_t id = gate->selector & 0xFFFC;
+	uint8_t dpl = cpu->cpl;
+	uint32_t esp = cpu->esp;
+	uint32_t offset = gate->offset_lo;
+	int size = (gate->type & 8) ? 4 : 2;
+	int call = gate->type == I80386_GATE_TYPE_CALL_286 || gate->type == I80386_GATE_TYPE_CALL_386;
+	uint32_t frame[35]; /* SS, ESP, up to 31 parameters, CS, EIP */
+	int count = 0;
+
+	if (!id) {
+		i80386_exception_code(cpu, EXCEPTION_GP, 0);
+		return 0;
+	}
+	if (!i80386_read_descriptor_table_entry(cpu, id, &entry)) {
+		return 0;
+	}
+	if (!entry.ar.s || !entry.ar.e || entry.ar.dpl > cpu->cpl) {
+		i80386_exception_code(cpu, EXCEPTION_GP, id);
+		return 0;
+	}
+	if (!entry.ar.present) {
+		i80386_exception_code(cpu, EXCEPTION_NP, id);
+		return 0;
+	}
+	i80386_update_segment_descriptor_cache(&entry, &cs.desc);
+	if (size == 4) {
+		offset |= (uint32_t)gate->offset_hi << 16;
+	}
+	if (offset > cs.desc.limit) {
+		i80386_exception_code(cpu, EXCEPTION_GP, 0);
+		return 0;
 	}
 
+	if (!entry.ar.conforming && entry.ar.dpl < cpu->cpl) {
+		dpl = entry.ar.dpl;
+		if (!i80386_gate_stack(cpu, dpl, &ss)) {
+			return 0;
+		}
+		esp = cpu->tss.stacks[dpl].esp;
+		frame[count++] = cpu->ss.selector;
+		frame[count++] = cpu->esp;
+		if (call) {
+			uint32_t old_sp = get_stack_pointer(cpu);
+			int params = gate->param_count & 31;
+			if (params && !segment_read_check(cpu, SEG_SS, old_sp, params * size)) {
+				i80386_exception_code(cpu, EXCEPTION_SS, 0);
+				return 0;
+			}
+			for (int i = params - 1; i >= 0; --i) {
+				uint64_t param = 0;
+				uint32_t linear = cpu->ss.desc.base + old_sp + i * size;
+				if (!read_linear_bytes(cpu, linear, size, cpu->cpl == 3, &param)) {
+					return 0;
+				}
+				frame[count++] = (uint32_t)param;
+			}
+		}
+	}
+	if (!call) {
+		frame[count++] = cpu->eflags.dword;
+	}
+	frame[count++] = cpu->cs.selector;
+	frame[count++] = cpu->eip;
+	if (has_error_code) {
+		frame[count++] = cpu->exception.code;
+	}
+	if (!i80386_gate_frame(cpu, &ss, &esp, frame, count, size, dpl)) {
+		return 0;
+	}
+
+	if (dpl != cpu->cpl) {
+		cpu->ss = ss;
+		cpu->esp = cpu->tss.stacks[dpl].esp;
+		cpu->cpl = dpl;
+	}
+	set_stack_pointer(cpu, esp);
+	cs.selector = id | dpl;
+	cpu->cs = cs;
+	cpu->eip = offset;
+	if (!call) {
+		cpu->psw.tf = 0;
+		cpu->psw.nt = 0;
+		if (gate->type == I80386_GATE_TYPE_INT_286 || gate->type == I80386_GATE_TYPE_INT_386) {
+			cpu->psw.in = 0;
+		}
+		cpu->halt = 0;
+	}
+	return 1;
+}
+static int i80386_int_gate(I80386* cpu, uint8_t vector, const I80386_GATE* gate, int interrupt_type) {
+	uint16_t id = (vector << 3) | 2;
+	int has_error_code = 0;
+	if (gate->s || (interrupt_type == I80386_INTERRUPT_TYPE_SOFTWARE && cpu->cpl > gate->dpl)) {
+		i80386_exception_code(cpu, EXCEPTION_GP, id);
+		return 0;
+	}
+	if (!gate->present) {
+		i80386_exception_code(cpu, EXCEPTION_NP, id);
+		return 0;
+	}
 	switch (vector) {
 		case EXCEPTION_DF:
 		case EXCEPTION_TS:
@@ -1740,152 +1771,19 @@ static int i80386_int_gate(I80386* cpu, uint8_t vector, const I80386_GATE* gate,
 			has_error_code = interrupt_type == I80386_INTERRUPT_TYPE_EXCEPTION;
 			break;
 	}
-
-	/* Push frame */
-	if (gate->type == I80386_GATE_TYPE_INT_286 || gate->type == I80386_GATE_TYPE_TRAP_286) {
-		final_esp -= 2;
-		if (!write_word_logical(cpu, sreg.desc.base, final_esp, cpu->psw.word)) {
-			return 0;
-		}
-		final_esp -= 2;
-		if (!write_word_logical(cpu, sreg.desc.base, final_esp, cpu->cs.selector)) {
-			return 0;
-		}
-		if (!push_word_at(cpu, &final_esp, cpu->ip)) {
-			return 0;
-		}
-		if (has_error_code) {
-			final_esp -= 2;
-			if (!write_word_logical(cpu, sreg.desc.base, final_esp, cpu->exception.code)) {
-				return 0;
-	}
-		}
-	}
-	else if (gate->type == I80386_GATE_TYPE_INT_386 || gate->type == I80386_GATE_TYPE_TRAP_386) {
-		final_esp -= 4;
-		if (!write_dword_logical(cpu, sreg.desc.base, final_esp, cpu->eflags.dword)) {
-			return 0;
-		}
-		final_esp -= 4;
-		if (!write_dword_logical(cpu, sreg.desc.base, final_esp, cpu->cs.selector)) {
-			return 0;
-		}
-		if (!push_dword_at(cpu, &final_esp, cpu->eip)) {
-			return 0;
-		}
-		if (has_error_code) {
-			final_esp -= 4;
-			if (!write_dword_logical(cpu, sreg.desc.base, final_esp, cpu->exception.code)) {
-				return 0;
-	}
-		}
-	}
-
-	/* commit register values */
-	if (!i80386_load_segment_register(cpu, &cpu->cs, SEG_CS_INT, gate->selector)) {
-		return 0;
-	}
-	if (privilege_change) {
-		i80386_copy_segment_descriptor(&cpu->ss, &sreg);
-	}
-	set_stack_pointer(cpu, final_esp);
-	if (gate->type == I80386_GATE_TYPE_INT_286 || gate->type == I80386_GATE_TYPE_TRAP_286) {
-		cpu->eip = gate->offset_lo; /* clear upper 16bits */
-	}
-	else if (gate->type == I80386_GATE_TYPE_INT_386 || gate->type == I80386_GATE_TYPE_TRAP_386) {
-		cpu->eip = gate->offset_lo | gate->offset_hi << 16;
-	}
-
-	/* clear if/tf flags */
-	cpu->psw.tf = 0;
-	if (gate->type == I80386_GATE_TYPE_INT_286 || gate->type == I80386_GATE_TYPE_INT_386) {
-		cpu->psw.in = 0;
-	}
-	cpu->halt = 0; /* int clears hlt state */
-
-	return 1;
+	return i80386_enter_gate(cpu, gate, has_error_code);
 }
 static int i80386_call_gate(I80386* cpu, const I80386_DESCRIPTOR_TABLE_ENTRY* entry, uint16_t selector) {
-	I80386_GATE call_gate = { 0 };
-	uint8_t rpl = selector & 3;
-	uint8_t cpl = cpu->cpl > rpl ? cpu->cpl : rpl;
-	I80386_DESCRIPTOR_TABLE_ENTRY target = { 0 };
-	uint32_t new_esp = 0;
-	I80386_SEGMENT_REGISTER sreg = { 0 };
-	int privilege_change = 0;
-
-	call_gate.qword = entry->qword;
-
-	if (!call_gate.present) {
-		i80386_exception_code(cpu, EXCEPTION_NP, selector);
+	I80386_GATE gate = { .qword = entry->qword };
+	if (cpu->cpl > gate.dpl || (selector & 3) > gate.dpl) {
+		i80386_exception_code(cpu, EXCEPTION_GP, selector & 0xFFFC);
 		return 0;
 	}
-
-	if (cpl > call_gate.dpl) {
-		i80386_exception_code(cpu, EXCEPTION_GP, selector);
+	if (!gate.present) {
+		i80386_exception_code(cpu, EXCEPTION_NP, selector & 0xFFFC);
 		return 0;
 	}
-
-	if ((call_gate.selector & 0xFFF8) == 0) {
-		i80386_exception_code(cpu, EXCEPTION_GP, selector);
-		return 0;
-	}
-
-	if (!i80386_read_descriptor_table_entry(cpu, call_gate.selector, &target)) {
-		return 0;
-	}
-
-	/* Must be present */
-	if (!target.ar.present) {
-		i80386_exception_code(cpu, EXCEPTION_NP, selector);
-		return 0;
-	}
-	/* Must be code/data descriptor */
-	if (!target.ar.s) {
-		i80386_exception_code(cpu, EXCEPTION_GP, selector);
-		return 0;
-	}
-	/* Must be executable */
-	if (!target.ar.e) {
-		i80386_exception_code(cpu, EXCEPTION_GP, selector);
-		return 0;
-	}
-
-	/* Non-conforming code segment with DPL < CPL triggers privilege elevation */
-	privilege_change = !target.ar.conforming && target.ar.dpl < cpu->cpl;
-
-	if (privilege_change) {
-		/* switch stacks */
-		if (!i80386_stack_switch(cpu, target.ar.dpl, call_gate.param_count, call_gate.type, &sreg, &new_esp)) {
-			return 0;
-		}
-	}
-	else {
-		new_esp = get_stack_pointer(cpu);
-	}
-
-	if (!push_word_at(cpu, &new_esp, cpu->cs.selector)) {
-		return 0;
-	}
-	if (!push_dword_at(cpu, &new_esp, cpu->eip)) {
-		return 0;
-	}
-
-	if (!i80386_load_segment_register(cpu, &cpu->cs, SEG_CS, call_gate.selector)) {
-		return 0;
-	}
-	set_stack_pointer(cpu, new_esp);
-	if (call_gate.type == I80386_GATE_TYPE_CALL_286) {
-		cpu->eip = call_gate.offset_lo; /* clear upper 16bits */
-	}
-	else if (call_gate.type == I80386_GATE_TYPE_CALL_386) {
-		cpu->eip = call_gate.offset_lo | (call_gate.offset_hi << 16);
-	}
-
-	if (privilege_change) {
-		i80386_copy_segment_descriptor(&cpu->ss, &sreg);
-	}
-	return 1;
+	return i80386_enter_gate(cpu, &gate, 0);
 }
 static int i80386_task_gate(I80386* cpu, const I80386_DESCRIPTOR_TABLE_ENTRY* entry, I80386_TASK_SWITCH_REASON reason) {
 	I80386_GATE gate = { 0 };
