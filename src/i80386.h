@@ -490,12 +490,15 @@ typedef struct I80386_PAGE_TABLE_ENTRY {
 typedef struct I80386_TLB_ENTRY {
 	uint32_t linear_page;
 	uint32_t physical_page;
+	uint32_t leaf_address; /* physical address of the PDE or PTE */
 	union {
 		uint32_t flags;
 		struct {
 			uint32_t rw      : 1; /* 0 = read only; 1 = read and write */
 			uint32_t us      : 1; /* 0 = supervisor; 1 = user */		
 			uint32_t valid   : 1; /* 0 = invalid; 1 = valid */
+			uint32_t large   : 1; /* 0 = 4 KiB; 1 = 4 MiB */
+			uint32_t dirty   : 1; /* dirty bit already set in memory */
 		};
 	};
 } I80386_TLB_ENTRY;

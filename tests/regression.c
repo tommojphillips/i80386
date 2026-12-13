@@ -15,8 +15,10 @@
 
 static uint8_t ram[65536];
 static int fetches;
+static int bus_reads;
 
 static uint8_t read_bus(void* context, uint32_t address) {
+	++bus_reads;
 	return ram[address & 65535];
 }
 
@@ -338,7 +340,115 @@ static int test_pse(void) {
 	}
 	return 0;
 }
+static int test_pse_tlb(void) {
+	I80386 cpu;
+	uint32_t address = 0;
+	protected_mode(&cpu);
+	cpu.model = I80386_MODEL_I686;
+	cpu.cr4 = I80386_CR4_PSE;
+	paging(&cpu);
+
+	/* PAT is not part of the physical base. Fill from the middle of the page */
+	write32(0xA004, 0x801083);
+	CHECK(i80386_page_translation(&cpu, 0x523456, 0, &address));
+	CHECK(address == 0x923456 && cpu.tlb.count == 1);
+	bus_reads = 0;
+	CHECK(i80386_page_translation(&cpu, 0x400000, 0, &address));
+	CHECK(address == 0x800000);
+	CHECK(i80386_page_translation(&cpu, 0x7FFFFF, 0, &address));
+	CHECK(address == 0xBFFFFF && !bus_reads && cpu.tlb.count == 1);
+
+	/* The first cached write sets D without replacing the cached translation */
+	CHECK(i80386_page_translation(&cpu, 0x600000, 1, &address));
+	CHECK(address == 0xA00000 && read32(0xA004) == 0x8010E3);
+	bus_reads = 0;
+	CHECK(i80386_page_translation(&cpu, 0x401000, 1, &address));
+	CHECK(address == 0x801000 && !bus_reads);
+
+	/* Adjacent large pages and a 4 KiB mapping can coexist */
+	write32(0xA008, 0xC00083);
+	CHECK(i80386_page_translation(&cpu, 0x800000, 0, &address));
+	CHECK(address == 0xC00000);
+	CHECK(i80386_page_translation(&cpu, 0x6000, 0, &address));
+	CHECK(address == 0x6000 && cpu.tlb.count == 3);
+	CHECK(i80386_page_translation(&cpu, 0x6000, 1, &address));
+	CHECK(read32(0xB018) == 0x6063);
+
+	/* A CR3 reload must expose the new PDE even when CR3 is unchanged */
+	write32(0xA004, 0x1000083);
+	CHECK(i80386_page_translation(&cpu, 0x400123, 0, &address));
+	CHECK(address == 0x800123);
+	memcpy(&ram[0x4000], "\x0f\x22\xd8\x0f\x22\xe0", 6);
+	cpu.eax = cpu.cr3;
+	i80386_execute(&cpu);
+	CHECK(cpu.eip == 0x4003 && !cpu.tlb.count);
+	CHECK(i80386_page_translation(&cpu, 0x400123, 0, &address));
+	CHECK(address == 0x1000123);
+
+	/* Disabling PSE must evict the entire range */
+	cpu.eax = 0;
+	i80386_execute(&cpu);
+	CHECK(cpu.eip == 0x4006 && !cpu.tlb.count && !cpu.cr4);
+	write32(0xA004, 0xB003);
+	CHECK(i80386_page_translation(&cpu, 0x400123, 0, &address));
+	CHECK(address == 0x123);
+	return 0;
+}
+static int test_pse_replacement(void) {
+	I80386 cpu;
+	uint32_t address = 0;
+	protected_mode(&cpu);
+	cpu.model = I80386_MODEL_I686;
+	cpu.cr4 = I80386_CR4_PSE;
+	paging(&cpu);
+
+	/* Fill every slot, then replace the first large page with a 4 KiB page */
+	for (uint32_t i = 1; i <= I80386_TLB_SIZE; ++i) {
+		write32(0xA000 + i * 4, (i << 22) | 0x83);
+		CHECK(i80386_page_translation(&cpu, i << 22, 1, &address));
+		CHECK(address == (i << 22));
+		CHECK(read32(0xA000 + i * 4) == ((i << 22) | 0xE3));
+	}
+	CHECK(cpu.tlb.count == I80386_TLB_SIZE);
+	CHECK(i80386_page_translation(&cpu, 0x6000, 0, &address));
+	CHECK(address == 0x6000 && cpu.tlb.count == I80386_TLB_SIZE);
+	write32(0xA004, 0xFFC00083);
+	CHECK(i80386_page_translation(&cpu, 0x7FFFFF, 0, &address));
+	CHECK(address == 0xFFFFFFFF);
+	bus_reads = 0;
+	CHECK(i80386_page_translation(&cpu, 0x400000, 0, &address));
+	CHECK(address == 0xFFC00000 && !bus_reads);
+	CHECK(i80386_page_translation(&cpu, 0x6001, 0, &address));
+	CHECK(address == 0x6001 && !bus_reads);
+	return 0;
+}
+static int test_pse_protection(void) {
+	for (int user = 0; user < 2; ++user) {
+		I80386 cpu;
+		uint32_t address = 0;
+		protected_mode(&cpu);
+		cpu.model = I80386_MODEL_I686;
+		cpu.cr4 = I80386_CR4_PSE;
+		paging(&cpu);
+		write32(0xA004, 0x800081);
+		CHECK(i80386_page_translation(&cpu, 0x400000, 0, &address));
+		cpu.cr0.wp = 1;
+		if (user) {
+			cpu.cpl = 3;
+			cpu.tss.stacks[0].ss = 16;
+			cpu.tss.stacks[0].esp = 0x1000;
+		}
+		CHECK(!i80386_page_translation(&cpu, 0x712345, !user, &address));
+		CHECK(cpu.exception.number == 14 && cpu.cr2 == 0x712345);
+		CHECK(cpu.exception.code == (user ? 5 : 3));
+		CHECK(read32(0xA004) == 0x8000A1);
+	}
+	return 0;
+}
 int main(void) {
+	CHECK(!test_pse_tlb());
+	CHECK(!test_pse_replacement());
+	CHECK(!test_pse_protection());
 	CHECK(!test_i686());
 	CHECK(!test_msr());
 	CHECK(!test_pse());
