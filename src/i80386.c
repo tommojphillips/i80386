@@ -66,6 +66,7 @@ static int i80386_task_gate(I80386* cpu, const I80386_DESCRIPTOR_TABLE_ENTRY* en
 static void read_dword_physical(const I80386* cpu, uint32_t address, uint32_t* value);
 static void write_dword_physical(const I80386* cpu, uint32_t address, uint32_t value);
 
+static int page_translation(I80386* cpu, uint32_t linear_address, int is_write, int user, uint32_t* physical_address);
 static int i80386_check_condition(I80386* cpu) {
 	switch (CCCC) {
 		case JCC_JO:
@@ -494,20 +495,38 @@ static void write_qword_physical(const I80386* cpu, uint32_t address, uint64_t v
 	cpu->funcs.write_mem_byte(cpu->funcs.user_param, address + 6, (value >> 48) & 0xFF);
 	cpu->funcs.write_mem_byte(cpu->funcs.user_param, address + 7, (value >> 56) & 0xFF);
 }
-static int read_qword_logical(I80386* cpu, uint32_t base, uint32_t offset, uint64_t* value) {
-	uint32_t physical_address = 0;
-	if (!i80386_address_translation(cpu, base, offset, 0, &physical_address)) {
-		return 0;
+/* Check every page before accessing a potentially split operand */
+static int translate_bytes(I80386* cpu, uint32_t linear, uint32_t size, int is_write, int user, uint32_t* addresses) {
+	for (uint32_t i = 0; i < size; ++i) {
+		addresses[i] = linear + i;
+		if (cpu->cr0.pg && !page_translation(cpu, linear + i, is_write, user, &addresses[i])) {
+			return 0;
+		}
 	}
-	read_qword_physical(cpu, physical_address, value);
 	return 1;
 }
-static int write_qword_logical(I80386* cpu, uint32_t base, uint32_t offset, uint64_t value) {
-	uint32_t physical_address = 0;
-	if (!i80386_address_translation(cpu, base, offset, 1, &physical_address)) {
+static int read_linear_bytes(I80386* cpu, uint32_t linear, int size, int user, uint64_t* value) {
+	uint32_t addresses[8];
+	if (!translate_bytes(cpu, linear, size, 0, user, addresses)) {
 		return 0;
 	}
-	write_qword_physical(cpu, physical_address, value);
+	*value = 0;
+	for (int i = 0; i < size; ++i) {
+		*value |= (uint64_t)cpu->funcs.read_mem_byte(cpu->funcs.user_param, addresses[i]) << (8 * i);
+	}
+	return 1;
+}
+static int read_qword_logical(I80386* cpu, uint32_t base, uint32_t offset, uint64_t* value) {
+	return read_linear_bytes(cpu, base + offset, 8, 0, value);
+}
+static int write_qword_logical(I80386* cpu, uint32_t base, uint32_t offset, uint64_t value) {
+	uint32_t addresses[8];
+	if (!translate_bytes(cpu, base + offset, 8, 1, 0, addresses)) {
+		return 0;
+	}
+	for (int i = 0; i < 8; ++i) {
+		cpu->funcs.write_mem_byte(cpu->funcs.user_param, addresses[i], (uint8_t)(value >> (8 * i)));
+	}
 	return 1;
 }
 static int read_qword_ea(I80386* cpu, const I80386_EFFECTIVE_ADDRESS* ea, uint64_t* value) {
@@ -2329,7 +2348,7 @@ void i80386_exception_code(I80386* cpu, uint8_t exception, uint16_t code) {
 	}
 }
 
-void i80386_page_fault(I80386* cpu, uint32_t linear_address, int present, int is_write) {
+static void page_fault(I80386* cpu, uint32_t linear_address, int present, int is_write, int user) {
 	cpu->cr2 = linear_address;
 	uint8_t code = 0;
 	if (!present) {
@@ -2338,10 +2357,13 @@ void i80386_page_fault(I80386* cpu, uint32_t linear_address, int present, int is
 	if (is_write) {
 		code |= 0x2;
 	}
-	if (cpu->cpl == 0x3) {
+	if (user) {
 		code |= 0x4;
 	}
 	i80386_exception_code(cpu, EXCEPTION_PF, code);
+}
+void i80386_page_fault(I80386* cpu, uint32_t linear_address, int present, int is_write) {
+	page_fault(cpu, linear_address, present, is_write, cpu->cpl == 3);
 }
 static void i80386_check_interrupts(I80386* cpu) {
 	if (cpu->int_delay == 1) {
@@ -2385,7 +2407,7 @@ int i80386_segment_translation(I80386* cpu, uint32_t base, uint32_t offset, uint
 	*linear_address = i80386_get_physical_address_bo(base, offset);
 	return 1;
 }
-static int i80386_read_page_directory_entry(I80386* cpu, I80386_PAGE_TABLE_ENTRY* pde, I80386_LINEAR_ADDRESS la, int is_write) {
+static int i80386_read_page_directory_entry(I80386* cpu, I80386_PAGE_TABLE_ENTRY* pde, I80386_LINEAR_ADDRESS la, int is_write, int user) {
 	uint32_t pde_address = 0;
 	uint32_t pde_old = 0;
 
@@ -2393,16 +2415,16 @@ static int i80386_read_page_directory_entry(I80386* cpu, I80386_PAGE_TABLE_ENTRY
 	read_dword_physical(cpu, pde_address, &pde->dword);
 
 	if (!pde->present) {
-		i80386_page_fault(cpu, la.dword, 1, is_write);
+		page_fault(cpu, la.dword, 1, is_write, user);
 		return 0;
 	}
-	if (cpu->cpl == 0x3) {
+	if (user) {
 		if (is_write && !pde->rw) {
-			i80386_page_fault(cpu, la.dword, 0, is_write);
+			page_fault(cpu, la.dword, 0, is_write, user);
 			return 0;
 		}
 		if (!pde->us) {
-			i80386_page_fault(cpu, la.dword, 0, is_write);
+			page_fault(cpu, la.dword, 0, is_write, user);
 			return 0;
 		}
 	}
@@ -2414,7 +2436,7 @@ static int i80386_read_page_directory_entry(I80386* cpu, I80386_PAGE_TABLE_ENTRY
 	}
 	return 1;
 }
-static int i80386_read_page_table_entry(I80386* cpu, I80386_PAGE_TABLE_ENTRY* pde, I80386_PAGE_TABLE_ENTRY* pte, I80386_LINEAR_ADDRESS la, int is_write) {
+static int i80386_read_page_table_entry(I80386* cpu, I80386_PAGE_TABLE_ENTRY* pde, I80386_PAGE_TABLE_ENTRY* pte, I80386_LINEAR_ADDRESS la, int is_write, int user) {
 	uint32_t pte_address = 0;
 	uint32_t pte_old = 0;
 	
@@ -2422,16 +2444,16 @@ static int i80386_read_page_table_entry(I80386* cpu, I80386_PAGE_TABLE_ENTRY* pd
 	read_dword_physical(cpu, pte_address, &pte->dword);
 
 	if (!pte->present) {
-		i80386_page_fault(cpu, la.dword, 1, is_write);
+		page_fault(cpu, la.dword, 1, is_write, user);
 		return 0;
 	}
-	if (cpu->cpl == 0x3) {
+	if (user) {
 		if (is_write && !pte->rw) {
-			i80386_page_fault(cpu, la.dword, 0, is_write);
+			page_fault(cpu, la.dword, 0, is_write, user);
 			return 0;
 		}
 		if (!pte->us) {
-			i80386_page_fault(cpu, la.dword, 0, is_write);
+			page_fault(cpu, la.dword, 0, is_write, user);
 			return 0;
 		}
 	}
@@ -2446,7 +2468,7 @@ static int i80386_read_page_table_entry(I80386* cpu, I80386_PAGE_TABLE_ENTRY* pd
 	}
 	return 1;
 }
-int i80386_page_translation(I80386* cpu, uint32_t linear_address, int is_write, uint32_t* physical_address) {
+static int page_translation(I80386* cpu, uint32_t linear_address, int is_write, int user, uint32_t* physical_address) {
 	I80386_LINEAR_ADDRESS la = { .dword = linear_address };
 	I80386_PAGE_TABLE_ENTRY pde = { 0 };
 	I80386_PAGE_TABLE_ENTRY pte = { 0 };
@@ -2454,13 +2476,13 @@ int i80386_page_translation(I80386* cpu, uint32_t linear_address, int is_write, 
 	I80386_TLB_ENTRY* tlb_entry = NULL;
 
 	if (i80386_search_tlb(cpu, linear_page, &tlb_entry)) {
-		if (cpu->cpl == 0x3) {
+		if (user) {
 			if (is_write && !tlb_entry->rw) {
-				i80386_page_fault(cpu, la.dword, 0, is_write);
+				page_fault(cpu, la.dword, 0, is_write, user);
 				return 0;
 			}
 			if (!tlb_entry->us) {
-				i80386_page_fault(cpu, la.dword, 0, is_write);
+				page_fault(cpu, la.dword, 0, is_write, user);
 				return 0;
 			}
 		}
@@ -2473,12 +2495,12 @@ int i80386_page_translation(I80386* cpu, uint32_t linear_address, int is_write, 
 	/* TLB Miss */
 
 	/* Read PDE */
-	if (!i80386_read_page_directory_entry(cpu, &pde, la, is_write)) {
+	if (!i80386_read_page_directory_entry(cpu, &pde, la, is_write, user)) {
 		return 0;
 	}
 
 	/* Read PTE */
-	if (!i80386_read_page_table_entry(cpu, &pde, &pte, la, is_write)) {
+	if (!i80386_read_page_table_entry(cpu, &pde, &pte, la, is_write, user)) {
 		return 0;
 	}
 
@@ -2489,6 +2511,9 @@ int i80386_page_translation(I80386* cpu, uint32_t linear_address, int is_write, 
 		*physical_address = (pte.page_frame_address << 12) | la.offset;
 	}
 	return 1;
+}
+int i80386_page_translation(I80386* cpu, uint32_t linear_address, int is_write, uint32_t* physical_address) {
+	return page_translation(cpu, linear_address, is_write, cpu->cpl == 3, physical_address);
 }
 int i80386_address_translation(I80386* cpu, uint32_t base, uint32_t offset, int is_write, uint32_t* physical_address) {
 	uint32_t linear_address = 0;
@@ -7574,9 +7599,7 @@ int i80386_read_descriptor_table_entry(I80386* cpu, uint16_t selector, I80386_DE
 		return 0;
 	}
 
-	read_qword_logical(cpu, base, index, &entry->qword);
-	
-	return 1; /* success */
+	return read_qword_logical(cpu, base, index, &entry->qword);
 }
 int i80386_write_descriptor_table_entry(I80386* cpu, uint16_t selector, const I80386_DESCRIPTOR_TABLE_ENTRY* entry) {
 	uint8_t ti = selector & 0x04;       /* type */
@@ -7605,9 +7628,7 @@ int i80386_write_descriptor_table_entry(I80386* cpu, uint16_t selector, const I8
 		return 0;
 	}
 
-	write_qword_logical(cpu, base, index, entry->qword);
-	
-	return 1; /* success */
+	return write_qword_logical(cpu, base, index, entry->qword);
 }
 void i80386_update_system_descriptor_cache(const I80386_DESCRIPTOR_TABLE_ENTRY* entry, I80386_DESCRIPTOR_CACHE* cache) {
 	cache->base = (uint32_t)entry->base_lo | (entry->base_mi << 16) | (entry->base_hi << 24);

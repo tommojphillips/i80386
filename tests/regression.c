@@ -151,10 +151,30 @@ static int test_segments(void) {
 	CHECK(cpu.eip == 0x3000 && cpu.esp == 0x7FF0 && read32(0x7FF0) == 16);
 	return 0;
 }
+static int test_descriptors(void) {
+	I80386 cpu;
+	I80386_DESCRIPTOR_TABLE_ENTRY entry = { 0 };
+	for (int write = 0; write < 2; ++write) {
+		protected_mode(&cpu);
+		paging(&cpu);
+		cpu.gdtr.limit = 0x5FFF;
+		write32(0xB018, 0);
+		if (write) {
+			CHECK(!i80386_write_descriptor_table_entry(&cpu, 0x5028, &entry));
+		}
+		else {
+			CHECK(!i80386_read_descriptor_table_entry(&cpu, 0x5028, &entry));
+		}
+		CHECK(cpu.exception.number == 14 && cpu.cr2 == 0x6028);
+		CHECK(cpu.eip == 0x3010 && read32(cpu.esp) == (write ? 2 : 0));
+	}
+	return 0;
+}
 int main(void) {
 	CHECK(!test_fetch());
 	CHECK(!test_bits());
 	CHECK(!test_segments());
+	CHECK(!test_descriptors());
 	puts("i80386 regression tests passed");
 	return 0;
 }
