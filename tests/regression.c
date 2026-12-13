@@ -41,6 +41,11 @@ static void setup(I80386* cpu) {
 	fetches = 0;
 }
 
+static uint32_t read32(uint32_t address) {
+	uint32_t value = 0;
+	memcpy(&value, &ram[address], 4);
+	return value;
+}
 static void write32(uint32_t address, uint32_t value) {
 	memcpy(&ram[address], &value, 4);
 }
@@ -143,6 +148,7 @@ static int test_segments(void) {
 	}
 	protected_mode(&cpu);
 	CHECK(!i80386_load_segment_register(&cpu, &cpu.ds, SEG_DS, 0x13));
+	CHECK(cpu.eip == 0x3000 && cpu.esp == 0x7FF0 && read32(0x7FF0) == 16);
 	return 0;
 }
 int main(void) {

@@ -28,8 +28,10 @@
 #define EXCEPTION_NP  11 /* #NP */
 #define EXCEPTION_SS  12 /* #SS */
 #define EXCEPTION_GP  13 /* #GP */
-#define EXCEPTION_PF  18 /* #PF */
+#define EXCEPTION_PF  14 /* #PF */
 #define EXCEPTION_TF 255 /* Triple Faulted */
+
+#define I80386_INTERRUPT_TYPE_EXCEPTION 0x3
 
 /* Internal flag F1. Signals that a rep prefix is in use for this decode cycle */
 #define F1  (cpu->internal_flags & INTERNAL_FLAG_F1)
@@ -1716,7 +1718,7 @@ static int i80386_int_gate(I80386* cpu, uint8_t vector, const I80386_GATE* gate,
 		case EXCEPTION_SS:
 		case EXCEPTION_GP:
 		case EXCEPTION_PF:
-			has_error_code = 1;
+			has_error_code = interrupt_type == I80386_INTERRUPT_TYPE_EXCEPTION;
 			break;
 	}
 
@@ -2272,7 +2274,7 @@ void i80386_int(I80386* cpu, uint8_t vector, int interrupt_type) {
 				i80386_int_gate(cpu, vector, &gate, interrupt_type);
 				break;
 			default:
-				i80386_exception_code(cpu, EXCEPTION_GP, 0);
+				i80386_exception_code(cpu, EXCEPTION_GP, (vector << 3) | 2);
 				return;
 		}
 	}
@@ -2290,7 +2292,10 @@ static int i80386_classify_exception(uint8_t exception) {
             return I80386_EXCEPTION_CLASS_BENIGN;
     }
 }
-void i80386_exception(I80386 * cpu, uint8_t exception) {
+void i80386_exception(I80386* cpu, uint8_t exception) {
+	i80386_exception_code(cpu, exception, 0);
+}
+void i80386_exception_code(I80386* cpu, uint8_t exception, uint16_t code) {
 	switch (cpu->exception.state) {
 		case I80386_EXCEPTION_STATE_TRIPLE_FAULT:
 			break;
@@ -2306,7 +2311,8 @@ void i80386_exception(I80386 * cpu, uint8_t exception) {
 				(first == I80386_EXCEPTION_CLASS_PAGE_FAULT && second == I80386_EXCEPTION_CLASS_PAGE_FAULT)) {
 				cpu->exception.state = I80386_EXCEPTION_STATE_DOUBLE_FAULT;
 				cpu->exception.df_number = exception;
-				i80386_int(cpu, EXCEPTION_DF, I80386_INTERRUPT_TYPE_HARDWARE);
+				cpu->exception.code = 0;
+				i80386_int(cpu, EXCEPTION_DF, I80386_INTERRUPT_TYPE_EXCEPTION);
 				break;
 			}
 		} 
@@ -2314,19 +2320,15 @@ void i80386_exception(I80386 * cpu, uint8_t exception) {
 		case I80386_EXCEPTION_STATE_NONE:
 			cpu->exception.state = I80386_EXCEPTION_STATE_STD;
 			cpu->exception.number = exception;
-			cpu->exception.code = 0;
+			cpu->exception.code = code;
 			cpu->exception.df_number = 0;
 			cpu->exception.tf_number = 0;
 			i80386_rollback_instruction(cpu); /* eip at exception points to instruction that caused it. */
-			i80386_int(cpu, exception, I80386_INTERRUPT_TYPE_HARDWARE);
+			i80386_int(cpu, exception, I80386_INTERRUPT_TYPE_EXCEPTION);
 			break;
 	}
 }
 
-void i80386_exception_code(I80386* cpu, uint8_t exception, uint16_t code) {
-	i80386_exception(cpu, exception);
-	cpu->exception.code = code;
-}
 void i80386_page_fault(I80386* cpu, uint32_t linear_address, int present, int is_write) {
 	cpu->cr2 = linear_address;
 	uint8_t code = 0;
@@ -7540,7 +7542,7 @@ uint32_t i80386_get_physical_address_so(uint16_t selector, uint32_t offset) {
 int i80386_read_interrupt_table_entry(I80386* cpu, uint8_t vector, I80386_GATE* gate) {
 	uint32_t offset = ((uint32_t)vector << 3U);
 	if (offset + 7U > cpu->idtr.limit) {
-		i80386_exception_code(cpu, EXCEPTION_GP, vector);
+		i80386_exception_code(cpu, EXCEPTION_GP, (vector << 3) | 2);
 		return 0;
 	}
 	return read_qword_logical(cpu, cpu->idtr.base, offset, &gate->qword);
