@@ -11,6 +11,22 @@
 #include "bus.h"
 #include "i80386.h"
 
+#define I80386_CACHE_LINE_SIZE 32U
+#define I80386_CACHE_SETS 512U
+#define I80386_CACHE_WAYS 8U
+
+typedef struct _i80386_cache_line {
+    uint32_t base;
+    uint8_t valid;
+    uint8_t dirty;
+    uint8_t data[I80386_CACHE_LINE_SIZE];
+} i80386_cache_line_t;
+
+typedef struct _i80386_cache_set {
+    i80386_cache_line_t lines[I80386_CACHE_WAYS];
+    uint8_t next;
+} i80386_cache_set_t;
+
 /* Caller-owned binding. Establish setjmp(stop) before CPU accesses.
  A failed transaction terminates execution with its BUS status and operands */
 typedef struct _i80386_bus {
@@ -24,6 +40,8 @@ typedef struct _i80386_bus {
     uint32_t address;
     uint32_t width;
     uint32_t value;
+    const I80386* cpu;
+    i80386_cache_set_t cache[I80386_CACHE_SETS];
 } i80386_bus_t;
 
 int i80386_attach_bus(I80386* cpu, i80386_bus_t* binding);

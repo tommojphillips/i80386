@@ -57,6 +57,11 @@
 #define SR_LOAD_NORMAL   0
 #define SR_LOAD_INT_GATE 1
 
+typedef struct _physical_byte {
+    uint32_t address;
+    uint8_t pat_index;
+} physical_byte_t;
+
 void i80386_exception(I80386* cpu, uint8_t exception);
 void i80386_exception_code(I80386* cpu, uint8_t exception, uint16_t code);
 void i80386_page_fault(I80386* cpu, uint32_t address, int present, int is_write);
@@ -195,6 +200,39 @@ static int segment_write_check(I80386* cpu, uint8_t sreg_index, uint32_t offset,
 
 /* 8 bit memory r/w */
 
+static int translate_bytes(I80386* cpu, uint32_t linear, uint32_t size, int is_write, int user, physical_byte_t* addresses) {
+    for (uint32_t i = 0; i < size; ++i) {
+        addresses[i].address = linear + i;
+        if (cpu->cr0.pg && !page_translation(cpu, linear + i, is_write, user, &addresses[i].address)) {
+            return 0;
+        }
+        addresses[i].pat_index = cpu->pat_index;
+    }
+    return 1;
+}
+static int read_linear_bytes(I80386* cpu, uint32_t linear, int size, int user, uint64_t* value) {
+    physical_byte_t addresses[8];
+    if (!translate_bytes(cpu, linear, size, 0, user, addresses)) {
+        return 0;
+    }
+    *value = 0;
+    for (int i = 0; i < size; ++i) {
+        cpu->pat_index = addresses[i].pat_index;
+        *value |= (uint64_t)cpu->funcs.read_mem_byte(cpu->funcs.user_param, addresses[i].address) << (8 * i);
+    }
+    return 1;
+}
+static int write_linear_bytes(I80386* cpu, uint32_t linear, int size, int user, uint64_t value) {
+    physical_byte_t addresses[8];
+    if (!translate_bytes(cpu, linear, size, 1, user, addresses)) {
+        return 0;
+    }
+    for (int i = 0; i < size; ++i) {
+        cpu->pat_index = addresses[i].pat_index;
+        cpu->funcs.write_mem_byte(cpu->funcs.user_param, addresses[i].address, (uint8_t)(value >> (8 * i)));
+    }
+    return 1;
+}
 static int read_byte_physical(const I80386* cpu, uint32_t address, uint8_t* value) {
     *value = cpu->funcs.read_mem_byte(cpu->funcs.user_param, address);
     return 1;
@@ -325,6 +363,15 @@ static void write_word_physical(const I80386* cpu, uint32_t address, uint16_t va
 }
 static int read_word_logical(I80386* cpu, uint32_t base, uint32_t offset, uint16_t* value) {
     uint32_t physical_address = 0;
+    if (cpu->cr0.pg && ((base + offset) & 0xfffU) > 0x1000U - 2) {
+        uint64_t data = 0;
+        if (!read_linear_bytes(cpu, base + offset, 2, cpu->cpl == 3, &data)) {
+            return 0;
+        }
+        *value = (uint16_t)data;
+        return 1;
+    }
+
     if (!i80386_address_translation(cpu, base, offset, 0, &physical_address)) {
         return 0;
     }
@@ -333,6 +380,10 @@ static int read_word_logical(I80386* cpu, uint32_t base, uint32_t offset, uint16
 }
 static int write_word_logical(I80386* cpu, uint32_t base, uint32_t offset, uint16_t value) {
     uint32_t physical_address = 0;
+    if (cpu->cr0.pg && ((base + offset) & 0xfffU) > 0x1000U - 2) {
+        return write_linear_bytes(cpu, base + offset, 2, cpu->cpl == 3, value);
+    }
+
     if (!i80386_address_translation(cpu, base, offset, 1, &physical_address)) {
         return 0;
     }
@@ -340,52 +391,32 @@ static int write_word_logical(I80386* cpu, uint32_t base, uint32_t offset, uint1
     return 1;
 }
 static int read_word_ea(I80386* cpu, const I80386_EFFECTIVE_ADDRESS* ea, uint16_t* value) {
-    uint32_t physical_address = 0;
     if (!segment_read_check(cpu, ea->segment_index, ea->logical_address.offset, 2)) {
         i80386_exception(cpu, ea->stack_address ? EXCEPTION_SS : EXCEPTION_GP);
         return 0;
     }
-    if (!i80386_address_translation(cpu, ea->logical_address.base, ea->logical_address.offset, 0, &physical_address)) {
-        return 0;
-    }
-    read_word_physical(cpu, physical_address, value);
-    return 1;
+    return read_word_logical(cpu, ea->logical_address.base, ea->logical_address.offset, value);
 }
 static int write_word_ea(I80386* cpu, const I80386_EFFECTIVE_ADDRESS* ea, uint16_t value) {
-    uint32_t physical_address = 0;
     if (!segment_write_check(cpu, ea->segment_index, ea->logical_address.offset, 2)) {
         i80386_exception(cpu, ea->stack_address ? EXCEPTION_SS : EXCEPTION_GP);
         return 0;
     }
-    if (!i80386_address_translation(cpu, ea->logical_address.base, ea->logical_address.offset, 1, &physical_address)) {
-        return 0;
-    }
-    write_word_physical(cpu, physical_address, value);
-    return 1;
+    return write_word_logical(cpu, ea->logical_address.base, ea->logical_address.offset, value);
 }
 static int read_word_sreg(I80386* cpu, uint8_t segment_index, uint32_t offset, uint16_t* value) {
-    uint32_t physical_address = 0;
     if (!segment_read_check(cpu, segment_index, offset, 2)) {
         i80386_exception(cpu, cpu->effective_address.stack_address || segment_index == SEG_SS ? EXCEPTION_SS : EXCEPTION_GP);
         return 0;
     }
-    if (!i80386_address_translation(cpu, cpu->segment_registers[segment_index].desc.base, offset, 0, &physical_address)) {
-        return 0;
-    }
-    read_word_physical(cpu, physical_address, value);
-    return 1;
+    return read_word_logical(cpu, cpu->segment_registers[segment_index].desc.base, offset, value);
 }
 static int write_word_sreg(I80386* cpu, uint8_t segment_index, uint32_t offset, uint16_t value) {
-    uint32_t physical_address = 0;
     if (!segment_write_check(cpu, segment_index, offset, 2)) {
         i80386_exception(cpu, cpu->effective_address.stack_address || segment_index == SEG_SS ? EXCEPTION_SS : EXCEPTION_GP);
         return 0;
     }
-    if (!i80386_address_translation(cpu, cpu->segment_registers[segment_index].desc.base, offset, 1, &physical_address)) {
-        return 0;
-    }
-    write_word_physical(cpu, physical_address, value);
-    return 1;
+    return write_word_logical(cpu, cpu->segment_registers[segment_index].desc.base, offset, value);
 }
 static int fetch_word(I80386* cpu, uint16_t* value) {
     uint64_t data = 0;
@@ -422,6 +453,15 @@ static void write_dword_physical(const I80386* cpu, uint32_t physical_address, u
 }
 static int read_dword_logical(I80386* cpu, uint32_t base, uint32_t offset, uint32_t* value) {
     uint32_t physical_address = 0;
+    if (cpu->cr0.pg && ((base + offset) & 0xfffU) > 0x1000U - 4) {
+        uint64_t data = 0;
+        if (!read_linear_bytes(cpu, base + offset, 4, cpu->cpl == 3, &data)) {
+            return 0;
+        }
+        *value = (uint32_t)data;
+        return 1;
+    }
+
     if (!i80386_address_translation(cpu, base, offset, 0, &physical_address)) {
         return 0;
     }
@@ -430,6 +470,10 @@ static int read_dword_logical(I80386* cpu, uint32_t base, uint32_t offset, uint3
 }
 static int write_dword_logical(I80386* cpu, uint32_t base, uint32_t offset, uint32_t value) {
     uint32_t physical_address = 0;
+    if (cpu->cr0.pg && ((base + offset) & 0xfffU) > 0x1000U - 4) {
+        return write_linear_bytes(cpu, base + offset, 4, cpu->cpl == 3, value);
+    }
+
     if (!i80386_address_translation(cpu, base, offset, 1, &physical_address)) {
         return 0;
     }
@@ -437,52 +481,32 @@ static int write_dword_logical(I80386* cpu, uint32_t base, uint32_t offset, uint
     return 1;
 }
 static int read_dword_ea(I80386* cpu, const I80386_EFFECTIVE_ADDRESS* ea, uint32_t* value) {
-    uint32_t physical_address = 0;
     if (!segment_read_check(cpu, ea->segment_index, ea->logical_address.offset, 4)) {
         i80386_exception(cpu, ea->stack_address ? EXCEPTION_SS : EXCEPTION_GP);
         return 0;
     }
-    if (!i80386_address_translation(cpu, ea->logical_address.base, ea->logical_address.offset, 0, &physical_address)) {
-        return 0;
-    }
-    read_dword_physical(cpu, physical_address, value);
-    return 1;
+    return read_dword_logical(cpu, ea->logical_address.base, ea->logical_address.offset, value);
 }
 static int write_dword_ea(I80386* cpu, const I80386_EFFECTIVE_ADDRESS* ea, uint32_t value) {
-    uint32_t physical_address = 0;
     if (!segment_write_check(cpu, ea->segment_index, ea->logical_address.offset, 4)) {
         i80386_exception(cpu, ea->stack_address ? EXCEPTION_SS : EXCEPTION_GP);
         return 0;
     }
-    if (!i80386_address_translation(cpu, ea->logical_address.base, ea->logical_address.offset, 1, &physical_address)) {
-        return 0;
-    }
-    write_dword_physical(cpu, physical_address, value);
-    return 1;
+    return write_dword_logical(cpu, ea->logical_address.base, ea->logical_address.offset, value);
 }
 static int read_dword_sreg(I80386* cpu, uint8_t segment_index, uint32_t offset, uint32_t* value) {
-    uint32_t physical_address = 0;
     if (!segment_read_check(cpu, segment_index, offset, 4)) {
         i80386_exception(cpu, cpu->effective_address.stack_address || segment_index == SEG_SS ? EXCEPTION_SS : EXCEPTION_GP);
         return 0;
     }
-    if (!i80386_address_translation(cpu, cpu->segment_registers[segment_index].desc.base, offset, 0, &physical_address)) {
-        return 0;
-    }
-    read_dword_physical(cpu, physical_address, value);
-    return 1;
+    return read_dword_logical(cpu, cpu->segment_registers[segment_index].desc.base, offset, value);
 }
 static int write_dword_sreg(I80386* cpu, uint8_t segment_index, uint32_t offset, uint32_t value) {
-    uint32_t physical_address = 0;
     if (!segment_write_check(cpu, segment_index, offset, 4)) {
         i80386_exception(cpu, cpu->effective_address.stack_address || segment_index == SEG_SS ? EXCEPTION_SS : EXCEPTION_GP);
         return 0;
     }
-    if (!i80386_address_translation(cpu, cpu->segment_registers[segment_index].desc.base, offset, 0, &physical_address)) {
-        return 0;
-    }
-    write_dword_physical(cpu, physical_address, value);
-    return 1;
+    return write_dword_logical(cpu, cpu->segment_registers[segment_index].desc.base, offset, value);
 }
 static int fetch_dword(I80386* cpu, uint32_t* value) {
     uint64_t data = 0;
@@ -515,39 +539,11 @@ static void write_qword_physical(const I80386* cpu, uint32_t address, uint64_t v
     cpu->funcs.write_mem_byte(cpu->funcs.user_param, address + 6, (value >> 48) & 0xFF);
     cpu->funcs.write_mem_byte(cpu->funcs.user_param, address + 7, (value >> 56) & 0xFF);
 }
-/* Check every page before accessing a potentially split operand */
-static int translate_bytes(I80386* cpu, uint32_t linear, uint32_t size, int is_write, int user, uint32_t* addresses) {
-    for (uint32_t i = 0; i < size; ++i) {
-        addresses[i] = linear + i;
-        if (cpu->cr0.pg && !page_translation(cpu, linear + i, is_write, user, &addresses[i])) {
-            return 0;
-        }
-    }
-    return 1;
-}
-static int read_linear_bytes(I80386* cpu, uint32_t linear, int size, int user, uint64_t* value) {
-    uint32_t addresses[8];
-    if (!translate_bytes(cpu, linear, size, 0, user, addresses)) {
-        return 0;
-    }
-    *value = 0;
-    for (int i = 0; i < size; ++i) {
-        *value |= (uint64_t)cpu->funcs.read_mem_byte(cpu->funcs.user_param, addresses[i]) << (8 * i);
-    }
-    return 1;
-}
 static int read_qword_logical(I80386* cpu, uint32_t base, uint32_t offset, uint64_t* value) {
     return read_linear_bytes(cpu, base + offset, 8, 0, value);
 }
 static int write_qword_logical(I80386* cpu, uint32_t base, uint32_t offset, uint64_t value) {
-    uint32_t addresses[8];
-    if (!translate_bytes(cpu, base + offset, 8, 1, 0, addresses)) {
-        return 0;
-    }
-    for (int i = 0; i < 8; ++i) {
-        cpu->funcs.write_mem_byte(cpu->funcs.user_param, addresses[i], (uint8_t)(value >> (8 * i)));
-    }
-    return 1;
+    return write_linear_bytes(cpu, base + offset, 8, 0, value);
 }
 static int read_qword_ea(I80386* cpu, const I80386_EFFECTIVE_ADDRESS* ea, uint64_t* value) {
     uint32_t physical_address = 0;
@@ -555,6 +551,10 @@ static int read_qword_ea(I80386* cpu, const I80386_EFFECTIVE_ADDRESS* ea, uint64
         i80386_exception(cpu, ea->stack_address ? EXCEPTION_SS : EXCEPTION_GP);
         return 0;
     }
+    if (cpu->cr0.pg && ((ea->logical_address.base + ea->logical_address.offset) & 0xfffU) > 0x1000U - 8) {
+        return read_linear_bytes(cpu, ea->logical_address.base + ea->logical_address.offset, 8, cpu->cpl == 3, value);
+    }
+
     if (!i80386_address_translation(cpu, ea->logical_address.base, ea->logical_address.offset, 0, &physical_address)) {
         return 0;
     }
@@ -567,6 +567,10 @@ static int write_qword_ea(I80386* cpu, const I80386_EFFECTIVE_ADDRESS* ea, uint6
         i80386_exception(cpu, ea->stack_address ? EXCEPTION_SS : EXCEPTION_GP);
         return 0;
     }
+    if (cpu->cr0.pg && ((ea->logical_address.base + ea->logical_address.offset) & 0xfffU) > 0x1000U - 8) {
+        return write_linear_bytes(cpu, ea->logical_address.base + ea->logical_address.offset, 8, cpu->cpl == 3, value);
+    }
+
     if (!i80386_address_translation(cpu, ea->logical_address.base, ea->logical_address.offset, 1, &physical_address)) {
         return 0;
     }
@@ -579,6 +583,10 @@ static int read_qword_sreg(I80386* cpu, uint8_t segment_index, uint32_t offset, 
         i80386_exception(cpu, cpu->effective_address.stack_address || segment_index == SEG_SS ? EXCEPTION_SS : EXCEPTION_GP);
         return 0;
     }
+    if (cpu->cr0.pg && ((cpu->segment_registers[segment_index].desc.base + offset) & 0xfffU) > 0x1000U - 8) {
+        return read_linear_bytes(cpu, cpu->segment_registers[segment_index].desc.base + offset, 8, cpu->cpl == 3, value);
+    }
+
     if (!i80386_address_translation(cpu, cpu->segment_registers[segment_index].desc.base, offset, 0, &physical_address)) {
         return 0;
     }
@@ -591,6 +599,10 @@ static int write_qword_sreg(I80386* cpu, uint8_t segment_index, uint32_t offset,
         i80386_exception(cpu, cpu->effective_address.stack_address || segment_index == SEG_SS ? EXCEPTION_SS : EXCEPTION_GP);
         return 0;
     }
+    if (cpu->cr0.pg && ((cpu->segment_registers[segment_index].desc.base + offset) & 0xfffU) > 0x1000U - 8) {
+        return write_linear_bytes(cpu, cpu->segment_registers[segment_index].desc.base + offset, 8, cpu->cpl == 3, value);
+    }
+
     if (!i80386_address_translation(cpu, cpu->segment_registers[segment_index].desc.base, offset, 1, &physical_address)) {
         return 0;
     }
@@ -602,6 +614,7 @@ static int fetch_qword(I80386* cpu, uint64_t* value) {
 }
 
 /* 8 bit register r/w */
+
 static uint8_t reg8_read(const I80386* cpu, uint8_t reg) {
     if (reg & 0x4) {
         return cpu->general_registers[reg & 0x3].r8.h;
@@ -620,6 +633,7 @@ static void reg8_write(I80386* cpu, uint8_t reg, uint8_t v) {
 }
 
 /* 16 bit register r/w */
+
 static uint16_t reg16_read(const I80386* cpu, uint8_t reg) {
     return cpu->general_registers[reg & 0x7].r16;
 }
@@ -628,6 +642,7 @@ static void reg16_write(I80386* cpu, uint8_t reg, uint16_t v) {
 }
 
 /* 32 bit register r/w */
+
 static uint32_t reg32_read(const I80386* cpu, uint8_t reg) {
     return cpu->general_registers[reg & 0x7].r32;
 }
@@ -636,6 +651,7 @@ static void reg32_write(I80386* cpu, uint8_t reg, uint32_t v) {
 }
 
 /* SIB */
+
 static int sib_fetch(I80386* cpu) {
     cpu->sib.byte = 0;
     if (!fetch_byte(cpu, &cpu->sib.byte)) {
@@ -651,6 +667,7 @@ static int sib_check(I80386* cpu) {
 }
 
 /* Mod R/M */
+
 static uint16_t modrm_get_base_offset(const I80386* cpu, I80386_MOD_RM modrm) {
     switch (modrm.rm) {
         case 0b000: /* base rel indexed - BX + SI */
@@ -1654,7 +1671,7 @@ static int i80386_gate_stack(I80386* cpu, uint8_t dpl, I80386_SEGMENT_REGISTER* 
 }
 static int i80386_gate_frame(I80386* cpu, const I80386_SEGMENT_REGISTER* ss, uint32_t* esp, const uint32_t* frame, int count, int size, uint8_t dpl) {
     /* Validate the entire frame before writing to the destination stack */
-    uint32_t addresses[35 * 4];
+    physical_byte_t addresses[35 * 4];
     uint32_t sp = *esp;
     for (int i = 0; i < count; ++i) {
         sp -= size;
@@ -1671,7 +1688,8 @@ static int i80386_gate_frame(I80386* cpu, const I80386_SEGMENT_REGISTER* ss, uin
     }
     for (int i = 0; i < count; ++i) {
         for (int j = 0; j < size; ++j) {
-            write_byte_physical(cpu, addresses[i * size + j], (uint8_t)(frame[i] >> (8 * j)));
+            cpu->pat_index = addresses[i * size + j].pat_index;
+            write_byte_physical(cpu, addresses[i * size + j].address, (uint8_t)(frame[i] >> (8 * j)));
         }
     }
     *esp = sp;
@@ -1887,6 +1905,8 @@ static I80386_TLB_ENTRY* i80386_insert_tlb(I80386* cpu, I80386_LINEAR_ADDRESS la
         entry->rw = pde.rw & pte->rw;
         entry->us = pde.us & pte->us;
         entry->dirty = pte->dirty;
+        entry->pat_index = ((pte->dword >> 3) & 3) | ((pte->dword >> 5) & 4);
+        entry->leaf_pat_index = (pde.dword >> 3) & 3;
     }
     else {
         /* Both page numbers are in 4 KiB units, aligned to 4 MiB */
@@ -1897,12 +1917,15 @@ static I80386_TLB_ENTRY* i80386_insert_tlb(I80386* cpu, I80386_LINEAR_ADDRESS la
         entry->rw = pde.rw;
         entry->us = pde.us;
         entry->dirty = pde.dirty;
+        entry->pat_index = ((pde.dword >> 3) & 3) | ((pde.dword >> 10) & 4);
+        entry->leaf_pat_index = (cpu->cr3 >> 3) & 3;
     }
     return entry;
 }
 static void i80386_tlb_set_dirty(I80386* cpu, I80386_TLB_ENTRY* entry) {
     /* Only the first write after a clean fill needs to update the PDE or PTE */
     uint8_t flags = 0;
+    cpu->pat_index = (uint8_t)entry->leaf_pat_index;
     read_byte_physical(cpu, entry->leaf_address, &flags);
     write_byte_physical(cpu, entry->leaf_address, flags | 0x40);
     entry->dirty = 1;
@@ -2362,6 +2385,7 @@ static int i80386_read_page_directory_entry(I80386* cpu, I80386_PAGE_TABLE_ENTRY
     uint32_t pde_old = 0;
 
     pde_address = (cpu->cr3 & 0xFFFFF000) | (la.dir << 2);
+    cpu->pat_index = (uint8_t)((cpu->cr3 >> 3) & 3);
     read_dword_physical(cpu, pde_address, &pde->dword);
 
     if (!pde->present) {
@@ -2395,6 +2419,7 @@ static int i80386_read_page_table_entry(I80386* cpu, I80386_PAGE_TABLE_ENTRY* pd
     uint32_t pte_old = 0;
     
     pte_address = (pde->page_frame_address << 12) | (la.page << 2);
+    cpu->pat_index = (uint8_t)((pde->dword >> 3) & 3);
     read_dword_physical(cpu, pte_address, &pte->dword);
 
     if (!pte->present) {
@@ -2453,6 +2478,7 @@ static int page_translation(I80386* cpu, uint32_t linear_address, int is_write, 
     if (is_write && !entry->dirty) {
         i80386_tlb_set_dirty(cpu, entry);
     }
+    cpu->pat_index = (uint8_t)entry->pat_index;
     if (physical_address) {
         uint32_t offset = entry->large ? linear_address & 0x003FFFFFU : la.offset;
         *physical_address = (entry->physical_page << 12) | offset;
@@ -3144,13 +3170,13 @@ static void cwd(I80386* cpu) {
         }
     }
     else {
-    if (cpu->ax & 0x8000) {
-        cpu->dx = 0xFFFF;
-    }
-    else {
-        cpu->dx = 0;
-    }
-}
+        if (cpu->ax & 0x8000) {
+            cpu->dx = 0xFFFF;
+        }
+        else {
+            cpu->dx = 0;
+        }
+    }    
 }
 
 static void wait(I80386* cpu) {
@@ -4476,6 +4502,11 @@ static void mov_cr(I80386* cpu) {
             }
             i80386_flush_tlb(cpu);
         }
+        if (cpu->model == I80386_MODEL_I686 && cpu->modrm.reg == REG_CR0 && (reg & (I80386_CR0_CD | I80386_CR0_NW)) == I80386_CR0_NW) {
+            i80386_exception_code(cpu, EXCEPTION_GP, 0);
+            return;
+        }
+
         /* reloading CR3 flushes the TLB */
         if (cpu->modrm.reg == REG_CR3) {
             i80386_flush_tlb(cpu);
@@ -4955,14 +4986,14 @@ static void div_accum_rm(I80386* cpu) {
             i80386_alu_div32(cpu, dividend, divisor, &cpu->eax, &cpu->edx);
         }
         else {
-        uint16_t tmp = 0;
-        uint32_t dividend = 0;
-        if (!modrm_read_rm16(cpu, &rm, &tmp)) {
-            return;
-        }
+            uint16_t tmp = 0;
+            uint32_t dividend = 0;
+            if (!modrm_read_rm16(cpu, &rm, &tmp)) {
+                return;
+            }
             dividend = (uint32_t)cpu->dx << 16 | cpu->ax;
-        i80386_alu_div16(cpu, dividend, tmp, &cpu->ax, &cpu->dx);
-    }
+            i80386_alu_div16(cpu, dividend, tmp, &cpu->ax, &cpu->dx);
+        }
     }
     else {
         uint8_t tmp = 0;
@@ -4992,14 +5023,14 @@ static void idiv_accum_rm(I80386* cpu) {
             i80386_alu_idiv32(cpu, dividend, divisor, &cpu->eax, &cpu->edx);
         }
         else {
-        uint16_t tmp = 0;
-        uint32_t dividend = 0;
-        if (!modrm_read_rm16(cpu, &rm, &tmp)) {
-            return;
-        }
+            uint16_t tmp = 0;
+            uint32_t dividend = 0;
+            if (!modrm_read_rm16(cpu, &rm, &tmp)) {
+                return;
+            }
             dividend = (uint32_t)cpu->dx << 16 | cpu->ax;
-        i80386_alu_idiv16(cpu, dividend, tmp, &cpu->ax, &cpu->dx);
-    }
+            i80386_alu_idiv16(cpu, dividend, tmp, &cpu->ax, &cpu->dx);
+        }
     }
     else {
         uint8_t tmp = 0;
@@ -6059,7 +6090,12 @@ static int invd(I80386* cpu) {
     if (!check_i686_system(cpu, &status)) {
         return status;
     }
-    /* The direct memory bus has no cached lines to discard */
+    if (!cpu->funcs.invalidate_cache) {
+        /* The direct memory bus has no cached lines to discard */
+        return I80386_DECODE_OK;
+    }
+
+    cpu->funcs.invalidate_cache(cpu->funcs.user_param, 0);
     return I80386_DECODE_OK;
 }
 static int wbinvd(I80386* cpu) {
@@ -6068,7 +6104,12 @@ static int wbinvd(I80386* cpu) {
     if (!check_i686_system(cpu, &status)) {
         return status;
     }
-    /* Writes already reach the memory bus directly */
+    if (!cpu->funcs.invalidate_cache) {
+        /* Writes already reach the memory bus directly */
+        return I80386_DECODE_OK;
+    }
+
+    cpu->funcs.invalidate_cache(cpu->funcs.user_param, 1);
     return I80386_DECODE_OK;
 }
 static int wrmsr(I80386* cpu) {
@@ -7634,6 +7675,8 @@ void i80386_init(I80386* cpu) {
     cpu->funcs.write_mem_dword = NULL;
     cpu->funcs.read_io = NULL;
     cpu->funcs.write_io = NULL;
+    cpu->funcs.invalidate_cache = NULL;
+    cpu->pat_index = 0;
 }
 void i80386_reset(I80386* cpu) {
     for (int i = 0; i < I80386_REGISTER_COUNT; ++i) {
@@ -7681,6 +7724,15 @@ void i80386_reset(I80386* cpu) {
     cpu->cpl = 0;
     cpu->eflags.dword = 0x2;
     cpu->msw.word = 0xFFF0;
+    cpu->pat_index = 0;
+    if (cpu->model == I80386_MODEL_I686) {
+        cpu->cr0.dword |= I80386_CR0_CD | I80386_CR0_NW;
+    }
+
+    if (cpu->funcs.invalidate_cache) {
+        cpu->funcs.invalidate_cache(cpu->funcs.user_param, 0);
+    }
+
     cpu->msr = (I80386_MSR){ .pat = 0x0007040600070406ULL };
 
     cpu->opcode = 0;

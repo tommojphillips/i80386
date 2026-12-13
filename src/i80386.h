@@ -147,6 +147,9 @@ typedef struct I80386_MACHINE_STATUS_WORD {
     };
 } I80386_MACHINE_STATUS_WORD;
 
+#define I80386_CR0_NW 0x20000000U
+#define I80386_CR0_CD 0x40000000U
+
 /* Control Register 0 */
 typedef struct I80386_CR0 {
     union {
@@ -443,6 +446,7 @@ typedef struct I80386_FUNCS {
     void (*write_mem_dword)(void* user_param, uint32_t address, uint32_t value);
     uint32_t (*read_io)(void* user_param, uint16_t port, uint32_t width);
     void (*write_io)(void* user_param, uint16_t port, uint32_t width, uint32_t value);
+    void (*invalidate_cache)(void* user_param, int write_back);
 } I80386_FUNCS;
 
 /* i80386 Logical Address */
@@ -506,6 +510,8 @@ typedef struct I80386_TLB_ENTRY {
             uint32_t valid : 1; /* 0 = invalid; 1 = valid */
             uint32_t large : 1; /* 0 = 4 KiB; 1 = 4 MiB */
             uint32_t dirty : 1; /* dirty bit already set in memory */
+            uint32_t pat_index : 3;
+            uint32_t leaf_pat_index : 2;
         };
     };
 } I80386_TLB_ENTRY;
@@ -546,8 +552,8 @@ typedef struct I80386_GATE {
             union {
                 uint8_t access;
                 struct {
-                    uint8_t type    : 4; /*  I80386_GATE_TYPE_ */
-                    uint8_t s       : 1; /*  0=system; 1=code/data */
+                    uint8_t type    : 4; /* I80386_GATE_TYPE_ */
+                    uint8_t s       : 1; /* 0=system; 1=code/data */
                     uint8_t dpl     : 2; /* descriptor privilege level */
                     uint8_t present : 1; /* present bit */
                 };
@@ -813,6 +819,7 @@ typedef struct I80386 {
     I80386_TLB tlb;                             /* translation lookaside buffer */
     I80386_MODEL model;
     I80386_MSR msr;
+    uint8_t pat_index;                          /* attributes of the current physical transaction */
 } I80386;
 
 #pragma warning(pop) /* C4201 - nameless struct */
