@@ -1,0 +1,94 @@
+/* regression.c
+ * Copyright (C) 2026 tommojphillips
+ * https://github.com/tommojphillips/
+ *
+ * From the repository root in a Visual Studio developer shell
+ * cl /Isrc tests/regression.c src/i80386.c src/i80386_alu.c src/i80386_mnem.c src/sign_extend.c
+ */
+
+#include <stdio.h>
+#include <string.h>
+#include "i80386.h"
+#include "i80386_mnem.h"
+
+#define CHECK(expr) do { if (!(expr)) { printf("Failed line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
+
+static uint8_t ram[65536];
+static int fetches;
+
+static uint8_t read_bus(void* context, uint32_t address) {
+	return ram[address & 65535];
+}
+
+static uint8_t fetch_bus(void* context, uint32_t address) {
+	fetches++;
+	return read_bus(context, address);
+}
+
+static void write_bus(void* context, uint32_t address, uint8_t value) {
+	ram[address & 65535] = value;
+}
+
+static void setup(I80386* cpu) {
+	memset(ram, 0, sizeof(ram));
+	memset(cpu, 0, sizeof(*cpu));
+	i80386_init(cpu);
+	cpu->funcs.read_mem_byte = read_bus;
+	cpu->funcs.exe_mem_byte = fetch_bus;
+	cpu->funcs.write_mem_byte = write_bus;
+	i80386_reset(cpu);
+	cpu->esp = 0x8000;
+	fetches = 0;
+}
+
+static void protected_mode(I80386* cpu) {
+	setup(cpu);
+	cpu->msw.pe = 1;
+	cpu->eip = 0x4000;
+	cpu->cs.desc.base = 0;
+	cpu->cs.selector = 8;
+	cpu->ss.selector = 16;
+	cpu->gdtr.base = 0x1000;
+	cpu->gdtr.limit = 0x3F;
+	cpu->idtr.base = 0x2000;
+	cpu->idtr.limit = 0x7FF;
+	memcpy(&ram[0x1008], "\xff\xff\x00\x00\x00\x9a\x40\x00", 8);
+	memcpy(&ram[0x1010], "\xff\xff\x00\x50\x00\x92\x40\x00", 8);
+	memcpy(&ram[0x2068], "\x00\x30\x08\x00\x00\x8e\x00\x00", 8);
+	memcpy(&ram[0x2070], "\x10\x30\x08\x00\x00\x8e\x00\x00", 8);
+}
+static int test_bits(void) {
+	I80386 cpu;
+	for (int wide = 0; wide < 2; ++wide) {
+		for (int reverse = 0; reverse < 2; ++reverse) {
+			for (int bit = -1; bit < (wide ? 32 : 16); ++bit) {
+				I80386_MNEM mnem = { 0 };
+				protected_mode(&cpu);
+				cpu.cs.desc.ar.default_size = wide;
+				cpu.eax = 0x12345678;
+				cpu.ecx = bit < 0 ? 0 : 1U << bit;
+				memcpy(&ram[0x4000], "\x0f\xbc\xc1", 3);
+				ram[0x4001] += reverse;
+				mnem.state = &cpu;
+				mnem.funcs.exe_mem_byte = read_bus;
+				mnem.funcs.read_mem_byte = read_bus;
+				i80386_mnem(&mnem);
+				CHECK(mnem.line.token_count == 3);
+				CHECK(!strcmp(mnem.line.tokens[0].text, reverse ? "bsr" : "bsf"));
+				CHECK(!strcmp(mnem.line.tokens[1].text, wide ? "eax" : "ax"));
+				CHECK(!strcmp(mnem.line.tokens[2].text, wide ? "ecx" : "cx"));
+				i80386_execute(&cpu);
+				CHECK(cpu.psw.zf == (bit < 0));
+				if (bit >= 0) {
+					CHECK(cpu.eax == ((wide ? 0 : 0x12340000U) | bit));
+				}
+			}
+		}
+	}
+	return 0;
+}
+int main(void) {
+	CHECK(!test_bits());
+	puts("i80386 regression tests passed");
+	return 0;
+}

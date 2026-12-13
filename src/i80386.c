@@ -1270,7 +1270,7 @@ static int exec_bin_bit_search(I80386* cpu, int r) {
 		cpu->psw.zf = 0;
 
 		if (r) {
-			for (uint32_t bit = 31; bit >= 1; --bit) {
+			for (int bit = 31; bit >= 0; --bit) {
 				if (src & (1U << bit)) {
 					modrm_write_reg32(cpu, bit);
 					break;
@@ -1302,7 +1302,7 @@ static int exec_bin_bit_search(I80386* cpu, int r) {
 		cpu->psw.zf = 0;
 
 		if (r) {
-			for (uint16_t bit = 15; bit >= 1; --bit) {
+			for (int16_t bit = 15; bit >= 0; --bit) {
 				if (src & (1U << bit)) {
 					modrm_write_reg16(cpu, bit);
 					break;

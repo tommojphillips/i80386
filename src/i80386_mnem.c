@@ -3997,14 +3997,14 @@ static void bsf(I80386_MNEM* mnem) {
 
 	add_token(&mnem->line, MNEM_TOKEN_MNEMONIC, "bsf", 3, 0, 0);
 	if (mnem->operand_size) {
-		modrm_get_token32(mnem, &mnem->line);
 		const char* reg = reg32_mnem[mnem->modrm.reg];
 		add_token(&mnem->line, MNEM_TOKEN_GENERAL_REGISTER, reg, 3, mnem->modrm.reg, 4);
+		modrm_get_token32(mnem, &mnem->line);
 	}
 	else {
-		modrm_get_token16(mnem, &mnem->line);
 		const char* reg = reg16_mnem[mnem->modrm.reg];
 		add_token(&mnem->line, MNEM_TOKEN_GENERAL_REGISTER, reg, 2, mnem->modrm.reg, 2);
+		modrm_get_token16(mnem, &mnem->line);
 	}
 }
 static void bsr(I80386_MNEM* mnem) {
@@ -4012,14 +4012,14 @@ static void bsr(I80386_MNEM* mnem) {
 
 	add_token(&mnem->line, MNEM_TOKEN_MNEMONIC, "bsr", 3, 0, 0);
 	if (mnem->operand_size) {
-		modrm_get_token32(mnem, &mnem->line);
 		const char* reg = reg32_mnem[mnem->modrm.reg];
 		add_token(&mnem->line, MNEM_TOKEN_GENERAL_REGISTER, reg, 3, mnem->modrm.reg, 4);
+		modrm_get_token32(mnem, &mnem->line);
 	}
 	else {
-		modrm_get_token16(mnem, &mnem->line);
 		const char* reg = reg16_mnem[mnem->modrm.reg];
 		add_token(&mnem->line, MNEM_TOKEN_GENERAL_REGISTER, reg, 2, mnem->modrm.reg, 2);
+		modrm_get_token16(mnem, &mnem->line);
 	}
 }
 
