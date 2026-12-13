@@ -64,13 +64,6 @@ static int i80386_task_gate(I80386* cpu, const I80386_DESCRIPTOR_TABLE_ENTRY* en
 static void read_dword_physical(const I80386* cpu, uint32_t address, uint32_t* value);
 static void write_dword_physical(const I80386* cpu, uint32_t address, uint32_t value);
 
-static int i80386_check_instruction_len(I80386* cpu) {
-	if (cpu->instruction_len > 15) {
-		i80386_exception(cpu, EXCEPTION_GP);
-		return 0;
-	}
-	return 1;
-}
 static int i80386_check_condition(I80386* cpu) {
 	switch (CCCC) {
 		case JCC_JO:
@@ -126,7 +119,12 @@ static int i80386_check_condition(I80386* cpu) {
 }
 
 static void i80386_rollback_instruction(I80386* cpu) {
-	cpu->eip -= cpu->instruction_len;
+	if (cpu->cs.desc.ar.default_size) {
+		cpu->eip -= cpu->instruction_len;
+	}
+	else {
+		cpu->ip -= cpu->instruction_len;
+	}
 	cpu->instruction_len = 0;
 }
 static void inc_instruction_pointer(I80386* cpu, uint32_t count) {
@@ -275,24 +273,39 @@ static int write_byte_sreg(I80386* cpu, uint8_t segment_index, uint32_t offset, 
 	write_byte_physical(cpu, physical_address, value);
 	return 1;
 }
-static int fetch_byte(I80386* cpu, uint8_t* value) {
-	/* Code fetch 8bit byte */
+static int fetch_code(I80386* cpu, uint32_t size, uint64_t* value) {
 	uint32_t offset = get_instruction_pointer(cpu);
-	uint32_t physical_address = 0;
-	if (!segment_read_check(cpu, SEG_CS, offset, 1U)) {
+	uint64_t data = 0;
+
+	if (cpu->instruction_len + size > 15 || !segment_limit_check(cpu, SEG_CS, offset, size)) {
 		i80386_exception(cpu, EXCEPTION_GP);
 		return 0;
 	}
-	if (!i80386_address_translation(cpu, cpu->cs.desc.base, offset, 0, &physical_address)) {
+
+	for (uint32_t i = 0; i < size; ++i) {
+		uint32_t address = 0;
+		uint8_t byte = 0;
+		if (!i80386_address_translation(cpu, cpu->cs.desc.base, offset + i, 0, &address)) {
+			return 0;
+		}
+		if (cpu->funcs.exe_mem_byte) {
+			byte = cpu->funcs.exe_mem_byte(cpu->funcs.user_param, address);
+		}
+		else {
+			read_byte_physical(cpu, address, &byte);
+		}
+		data |= (uint64_t)byte << (i * 8);
+	}
+	inc_instruction_pointer(cpu, size);
+	*value = data;
+	return 1;
+}
+static int fetch_byte(I80386* cpu, uint8_t* value) {
+	uint64_t data = 0;
+	if (!fetch_code(cpu, 1, &data)) {
 		return 0;
 	}
-
-	inc_instruction_pointer(cpu, 1U);
-	if (!i80386_check_instruction_len(cpu)) {
-		return 0;
-	}
-
-	read_byte_physical(cpu, physical_address, value);
+	*value = (uint8_t)data;
 	return 1;
 }
 
@@ -371,24 +384,12 @@ static int write_word_sreg(I80386* cpu, uint8_t segment_index, uint32_t offset, 
 	return 1;
 }
 static int fetch_word(I80386* cpu, uint16_t* value) {
-	/* Code fetch 16bit word */
-	uint32_t offset = get_instruction_pointer(cpu);
-	uint32_t physical_address = 0;
-	if (!segment_read_check(cpu, SEG_CS, offset, 2U)) {
-		i80386_exception(cpu, EXCEPTION_GP);
+	uint64_t data = 0;
+	if (!fetch_code(cpu, 2, &data)) {
 		return 0;
 	}
-	if (!i80386_address_translation(cpu, cpu->cs.desc.base, offset, 0, &physical_address)) {
-		return 0;
-	}
-
-	inc_instruction_pointer(cpu, 2U);
-	if (!i80386_check_instruction_len(cpu)) {
-		return 0;
-	}
-
-	read_word_physical(cpu, physical_address, value);
-	return 1;	
+	*value = (uint16_t)data;
+	return 1;
 }
 
 /* 32 bit memory r/w */
@@ -470,24 +471,11 @@ static int write_dword_sreg(I80386* cpu, uint8_t segment_index, uint32_t offset,
 	return 1;
 }
 static int fetch_dword(I80386* cpu, uint32_t* value) {
-	/* Code fetch 32bit dword */
-	uint32_t offset = get_instruction_pointer(cpu);
-	uint32_t physical_address = 0;
-	if (!segment_read_check(cpu, SEG_CS, offset, 4U)) {
-		i80386_exception(cpu, EXCEPTION_GP);
+	uint64_t data = 0;
+	if (!fetch_code(cpu, 4, &data)) {
 		return 0;
 	}
-
-	if (!i80386_address_translation(cpu, cpu->cs.desc.base, offset, 0, &physical_address)) {
-		return 0;
-	}
-	
-	inc_instruction_pointer(cpu, 4U);
-	if (!i80386_check_instruction_len(cpu)) {
-		return 0;
-	}
-
-	read_dword_physical(cpu, physical_address, value);
+	*value = (uint32_t)data;
 	return 1;
 }
 
@@ -578,24 +566,7 @@ static int write_qword_sreg(I80386* cpu, uint8_t segment_index, uint32_t offset,
 	return 1;
 }
 static int fetch_qword(I80386* cpu, uint64_t* value) {
-	/* Code fetch 64bit qword */
-	uint32_t offset = get_instruction_pointer(cpu);
-	uint32_t physical_address = 0;
-	if (!segment_read_check(cpu, SEG_CS, offset, 8U)) {
-		i80386_exception(cpu, EXCEPTION_GP);
-		return 0;
-	}
-	if (!i80386_address_translation(cpu, cpu->cs.desc.base, offset, 0, &physical_address)) {
-		return 0;
-	}
-
-	inc_instruction_pointer(cpu, 8U);
-	if (!i80386_check_instruction_len(cpu)) {
-		return 0;
-	}
-
-	read_qword_physical(cpu, physical_address, value);
-	return 1;
+	return fetch_code(cpu, 8, value);
 }
 
 /* 8 bit register r/w */

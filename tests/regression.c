@@ -41,6 +41,9 @@ static void setup(I80386* cpu) {
 	fetches = 0;
 }
 
+static void write32(uint32_t address, uint32_t value) {
+	memcpy(&ram[address], &value, 4);
+}
 static void protected_mode(I80386* cpu) {
 	setup(cpu);
 	cpu->msw.pe = 1;
@@ -56,6 +59,37 @@ static void protected_mode(I80386* cpu) {
 	memcpy(&ram[0x1010], "\xff\xff\x00\x50\x00\x92\x40\x00", 8);
 	memcpy(&ram[0x2068], "\x00\x30\x08\x00\x00\x8e\x00\x00", 8);
 	memcpy(&ram[0x2070], "\x10\x30\x08\x00\x00\x8e\x00\x00", 8);
+}
+static void paging(I80386* cpu) {
+	cpu->cr3 = 0xA000;
+	write32(0xA000, 0xB007);
+	for (int i = 0; i < 16; ++i) {
+		write32(0xB000 + i * 4, (i << 12) | 3);
+	}
+	cpu->cr0.pg = 1;
+}
+static int test_fetch(void) {
+	I80386 cpu;
+	protected_mode(&cpu);
+	cpu.cs.desc.ar.rw = 0;
+	ram[0x4000] = 0x90;
+	i80386_execute(&cpu);
+	CHECK(cpu.eip == 0x4001 && fetches == 1);
+
+	protected_mode(&cpu);
+	paging(&cpu);
+	cpu.eip = 0x4FFE;
+	write32(0xB014, 0x9003);
+	ram[0x4FFE] = 0xB8;
+	ram[0x4FFF] = 0x34;
+	ram[0x9000] = 0x12;
+	i80386_execute(&cpu);
+	CHECK(cpu.ax == 0x1234 && fetches == 3);
+	cpu.funcs.exe_mem_byte = NULL;
+	ram[0x9001] = 0x90;
+	i80386_execute(&cpu);
+	CHECK(cpu.eip == 0x5002 && fetches == 3);
+	return 0;
 }
 static int test_bits(void) {
 	I80386 cpu;
@@ -88,6 +122,7 @@ static int test_bits(void) {
 	return 0;
 }
 int main(void) {
+	CHECK(!test_fetch());
 	CHECK(!test_bits());
 	puts("i80386 regression tests passed");
 	return 0;
