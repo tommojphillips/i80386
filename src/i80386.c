@@ -306,10 +306,20 @@ static int fetch_byte(I80386* cpu, uint8_t* value) {
 /* 16 bit memory r/w */
 
 static void read_word_physical(const I80386* cpu, uint32_t address, uint16_t* value) {
+    if (cpu->funcs.read_mem_word) {
+        *value = cpu->funcs.read_mem_word(cpu->funcs.user_param, address);
+        return;
+    }
+
     *value = cpu->funcs.read_mem_byte(cpu->funcs.user_param, address) | 
         ((uint16_t)cpu->funcs.read_mem_byte(cpu->funcs.user_param, address + 1) << 8);
 }
 static void write_word_physical(const I80386* cpu, uint32_t address, uint16_t value) {
+    if (cpu->funcs.write_mem_word) {
+        cpu->funcs.write_mem_word(cpu->funcs.user_param, address, value);
+        return;
+    }
+
     cpu->funcs.write_mem_byte(cpu->funcs.user_param, address, value & 0xFF);
     cpu->funcs.write_mem_byte(cpu->funcs.user_param, address + 1, (value >> 8) & 0xFF);
 }
@@ -389,12 +399,22 @@ static int fetch_word(I80386* cpu, uint16_t* value) {
 /* 32 bit memory r/w */
 
 static void read_dword_physical(const I80386* cpu, uint32_t physical_address, uint32_t* value) {
+    if (cpu->funcs.read_mem_dword) {
+        *value = cpu->funcs.read_mem_dword(cpu->funcs.user_param, physical_address);
+        return;
+    }
+
     *value = cpu->funcs.read_mem_byte(cpu->funcs.user_param, physical_address)                  |
         ((uint32_t)cpu->funcs.read_mem_byte(cpu->funcs.user_param, physical_address + 1) << 8)  |
         ((uint32_t)cpu->funcs.read_mem_byte(cpu->funcs.user_param, physical_address + 2) << 16) |
         ((uint32_t)cpu->funcs.read_mem_byte(cpu->funcs.user_param, physical_address + 3) << 24);
 }
 static void write_dword_physical(const I80386* cpu, uint32_t physical_address, uint32_t value) {
+    if (cpu->funcs.write_mem_dword) {
+        cpu->funcs.write_mem_dword(cpu->funcs.user_param, physical_address, value);
+        return;
+    }
+
     cpu->funcs.write_mem_byte(cpu->funcs.user_param, physical_address, value & 0xFF);
     cpu->funcs.write_mem_byte(cpu->funcs.user_param, physical_address + 1, (value >> 8) & 0xFF);
     cpu->funcs.write_mem_byte(cpu->funcs.user_param, physical_address + 2, (value >> 16) & 0xFF);
@@ -5342,6 +5362,57 @@ static void scas(I80386* cpu) {
         cpu->cx = counter & 0xFFFF;
     }
 }
+static uint32_t port_width(const I80386* cpu) {
+    if (!W) {
+        return 1;
+    }
+    if (cpu->operand_size) {
+        return 4;
+    }
+    return 2;
+}
+
+static uint32_t read_port(const I80386* cpu, uint16_t port) {
+    uint32_t width = port_width(cpu);
+    uint32_t value = 0;
+
+    if (cpu->funcs.read_io) {
+        return cpu->funcs.read_io(cpu->funcs.user_param, port, width);
+    }
+
+    for (uint32_t i = 0; i < width; ++i) {
+        value |= (uint32_t)cpu->funcs.read_io_byte(cpu->funcs.user_param, (uint16_t)(port + i)) << (8 * i);
+    }
+
+    return value;
+}
+
+static void write_port(const I80386* cpu, uint16_t port, uint32_t value) {
+    uint32_t width = port_width(cpu);
+
+    if (cpu->funcs.write_io) {
+        cpu->funcs.write_io(cpu->funcs.user_param, port, width, value);
+        return;
+    }
+
+    for (uint32_t i = 0; i < width; ++i) {
+        cpu->funcs.write_io_byte(cpu->funcs.user_param, (uint16_t)(port + i), (uint8_t)(value >> (8 * i)));
+    }
+}
+
+static void read_port_accumulator(I80386* cpu, uint16_t port) {
+    uint32_t value = read_port(cpu, port);
+    if (!W) {
+        cpu->al = (uint8_t)value;
+    }
+    else if (cpu->operand_size) {
+        cpu->eax = value;
+    }
+    else {
+        cpu->ax = (uint16_t)value;
+    }
+}
+
 static void ins(I80386* cpu) {
     /* ins [ES:eDI], DX (6C/6D) b0110110W */
     uint32_t dest = 0;
@@ -5377,12 +5448,9 @@ static void ins(I80386* cpu) {
     }
 
     /* Do string operation */
-    uint32_t val = cpu->funcs.read_io_byte(cpu->funcs.user_param, cpu->dx);
+    uint32_t val = read_port(cpu, cpu->dx);
     if (W) {
-        val |= cpu->funcs.read_io_byte(cpu->funcs.user_param, cpu->dx + 1) << 8;
         if (cpu->operand_size) {
-            val |= cpu->funcs.read_io_byte(cpu->funcs.user_param, cpu->dx + 2) << 16;
-            val |= cpu->funcs.read_io_byte(cpu->funcs.user_param, cpu->dx + 3) << 24;
             if (!write_dword_sreg(cpu, SEG_ES, dest, val)) {
                 return;
             }
@@ -5457,18 +5525,14 @@ static void outs(I80386* cpu) {
             if (!read_dword_sreg(cpu, GET_SEG_OVERRIDE(SEG_DS), src, &val)) {
                 return;
             }
-            cpu->funcs.write_io_byte(cpu->funcs.user_param, cpu->dx, val & 0xFF);
-            cpu->funcs.write_io_byte(cpu->funcs.user_param, cpu->dx + 1, (val >> 8) & 0xFF);
-            cpu->funcs.write_io_byte(cpu->funcs.user_param, cpu->dx + 2, (val >> 16) & 0xFF);
-            cpu->funcs.write_io_byte(cpu->funcs.user_param, cpu->dx + 3, (val >> 24) & 0xFF);
+            write_port(cpu, cpu->dx, val);
         }
         else {
             uint16_t val = 0;
             if (!read_word_sreg(cpu, GET_SEG_OVERRIDE(SEG_DS), src, &val)) {
                 return;
             }
-            cpu->funcs.write_io_byte(cpu->funcs.user_param, cpu->dx, val & 0xFF);
-            cpu->funcs.write_io_byte(cpu->funcs.user_param, cpu->dx + 1, (val >> 8) & 0xFF);
+            write_port(cpu, cpu->dx, val);
         }
     }
     else {
@@ -5476,7 +5540,7 @@ static void outs(I80386* cpu) {
         if (!read_byte_sreg(cpu, GET_SEG_OVERRIDE(SEG_DS), src, &val)) {
             return;
         }
-        cpu->funcs.write_io_byte(cpu->funcs.user_param, cpu->dx, val);
+        write_port(cpu, cpu->dx, val);
     }
 
     /* Rep prefix check */
@@ -5573,15 +5637,7 @@ static void in_accum_imm(I80386* cpu) {
     if (!fetch_byte(cpu, &imm)) {
         return;
     }
-    cpu->al = cpu->funcs.read_io_byte(cpu->funcs.user_param, imm);
-    if (W) {
-        cpu->ah = cpu->funcs.read_io_byte(cpu->funcs.user_param, imm + 1);
-        if (cpu->operand_size) {
-            cpu->eax = cpu->eax & 0x0000FFFF;
-            cpu->eax |= cpu->funcs.read_io_byte(cpu->funcs.user_param, imm + 2) << 16;
-            cpu->eax |= cpu->funcs.read_io_byte(cpu->funcs.user_param, imm + 3) << 24;
-        }
-    }	
+    read_port_accumulator(cpu, imm);
 }
 static void out_accum_imm(I80386* cpu) {
     /* out imm, AL/AX/EAX - (E6/E7) b0000000W */
@@ -5595,14 +5651,7 @@ static void out_accum_imm(I80386* cpu) {
     if (!fetch_byte(cpu, &imm)) {
         return;
     }
-    cpu->funcs.write_io_byte(cpu->funcs.user_param, imm, cpu->al);
-    if (W) {
-        cpu->funcs.write_io_byte(cpu->funcs.user_param, imm + 1, cpu->ah);
-        if (cpu->operand_size) {
-            cpu->funcs.write_io_byte(cpu->funcs.user_param, imm + 2, (cpu->eax >> 16) & 0xFF);
-            cpu->funcs.write_io_byte(cpu->funcs.user_param, imm + 3, (cpu->eax >> 24) & 0xFF);
-        }
-    }
+    write_port(cpu, imm, cpu->eax);
 }
 static void in_accum_dx(I80386* cpu) {
     /* in AL/AX/EAX, DX - (EC/ED) b0000000W */
@@ -5611,15 +5660,7 @@ static void in_accum_dx(I80386* cpu) {
         return;
     }
 
-    cpu->al = cpu->funcs.read_io_byte(cpu->funcs.user_param, cpu->dx);
-    if (W) {
-        cpu->ah = cpu->funcs.read_io_byte(cpu->funcs.user_param, cpu->dx + 1);
-        if (cpu->operand_size) {
-            cpu->eax = cpu->eax & 0x0000FFFF;
-            cpu->eax |= cpu->funcs.read_io_byte(cpu->funcs.user_param, cpu->dx + 2) << 16;
-            cpu->eax |= cpu->funcs.read_io_byte(cpu->funcs.user_param, cpu->dx + 3) << 24;
-        }
-    }
+    read_port_accumulator(cpu, cpu->dx);
 }
 static void out_accum_dx(I80386* cpu) {
     /* out DX, AL/AX/EAX - (EE/EF) b0000000W  */
@@ -5628,14 +5669,7 @@ static void out_accum_dx(I80386* cpu) {
         return;
     }
 
-    cpu->funcs.write_io_byte(cpu->funcs.user_param, cpu->dx, cpu->al);
-    if (W) {
-        cpu->funcs.write_io_byte(cpu->funcs.user_param, cpu->dx + 1, cpu->ah);
-        if (cpu->operand_size) {
-            cpu->funcs.write_io_byte(cpu->funcs.user_param, cpu->dx + 2, (cpu->eax >> 16) & 0xFF);
-            cpu->funcs.write_io_byte(cpu->funcs.user_param, cpu->dx + 3, (cpu->eax >> 24) & 0xFF);
-        }
-    }
+    write_port(cpu, cpu->dx, cpu->eax);
 }
 
 static void int_(I80386* cpu) {
@@ -7560,6 +7594,12 @@ void i80386_init(I80386* cpu) {
     cpu->funcs.write_mem_byte = NULL;
     cpu->funcs.read_io_byte = NULL;
     cpu->funcs.write_io_byte = NULL;
+    cpu->funcs.read_mem_word = NULL;
+    cpu->funcs.write_mem_word = NULL;
+    cpu->funcs.read_mem_dword = NULL;
+    cpu->funcs.write_mem_dword = NULL;
+    cpu->funcs.read_io = NULL;
+    cpu->funcs.write_io = NULL;
 }
 void i80386_reset(I80386* cpu) {
     for (int i = 0; i < I80386_REGISTER_COUNT; ++i) {

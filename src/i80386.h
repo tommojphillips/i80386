@@ -436,6 +436,13 @@ typedef struct I80386_FUNCS {
     I80386_READ_IO_BYTE read_io_byte;        /* read io byte */
     I80386_WRITE_IO_BYTE write_io_byte;      /* write io byte */
     void* user_param;                        /* user parameter passed to function/s */
+    /* Optional native transfers. Leave unset for byte-only devices */
+    uint16_t (*read_mem_word)(void* user_param, uint32_t address);
+    void (*write_mem_word)(void* user_param, uint32_t address, uint16_t value);
+    uint32_t (*read_mem_dword)(void* user_param, uint32_t address);
+    void (*write_mem_dword)(void* user_param, uint32_t address, uint32_t value);
+    uint32_t (*read_io)(void* user_param, uint16_t port, uint32_t width);
+    void (*write_io)(void* user_param, uint16_t port, uint32_t width, uint32_t value);
 } I80386_FUNCS;
 
 /* i80386 Logical Address */
