@@ -44,6 +44,10 @@
 #define REG_CR1 1
 #define REG_CR2 2
 #define REG_CR3 3
+#define REG_CR4 4
+#define I80386_CR4_PSE        0x010U
+#define I80386_CR4_OSFXSR     0x200U
+#define I80386_CR4_OSXMMEXCPT 0x400U
 
 #define REG_DR0 0
 #define REG_DR1 1

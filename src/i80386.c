@@ -2305,6 +2305,15 @@ int i80386_segment_translation(I80386* cpu, uint32_t base, uint32_t offset, uint
 	*linear_address = i80386_get_physical_address_bo(base, offset);
 	return 1;
 }
+static int page_access_allowed(const I80386* cpu, int user, int is_write, int us, int rw) {
+	if (user && !us) {
+		return 0;
+	}
+	if (is_write && !rw && (user || (cpu->model == I80386_MODEL_I686 && cpu->cr0.wp))) {
+		return 0;
+	}
+	return 1;
+}
 static int i80386_read_page_directory_entry(I80386* cpu, I80386_PAGE_TABLE_ENTRY* pde, I80386_LINEAR_ADDRESS la, int is_write, int user) {
 	uint32_t pde_address = 0;
 	uint32_t pde_old = 0;
@@ -2316,15 +2325,9 @@ static int i80386_read_page_directory_entry(I80386* cpu, I80386_PAGE_TABLE_ENTRY
 		page_fault(cpu, la.dword, 1, is_write, user);
 		return 0;
 	}
-	if (user) {
-		if (is_write && !pde->rw) {
-			page_fault(cpu, la.dword, 0, is_write, user);
-			return 0;
-		}
-		if (!pde->us) {
-			page_fault(cpu, la.dword, 0, is_write, user);
-			return 0;
-		}
+	if (!page_access_allowed(cpu, user, is_write, pde->us, pde->rw)) {
+		page_fault(cpu, la.dword, 0, is_write, user);
+		return 0;
 	}
 	pde_old = pde->dword;
 	pde->accessed = 1;
@@ -2345,15 +2348,9 @@ static int i80386_read_page_table_entry(I80386* cpu, I80386_PAGE_TABLE_ENTRY* pd
 		page_fault(cpu, la.dword, 1, is_write, user);
 		return 0;
 	}
-	if (user) {
-		if (is_write && !pte->rw) {
-			page_fault(cpu, la.dword, 0, is_write, user);
-			return 0;
-		}
-		if (!pte->us) {
-			page_fault(cpu, la.dword, 0, is_write, user);
-			return 0;
-		}
+	if (!page_access_allowed(cpu, user, is_write, pte->us, pte->rw)) {
+		page_fault(cpu, la.dword, 0, is_write, user);
+		return 0;
 	}
 	pte_old = pte->dword;
 	pte->accessed = 1;
@@ -2374,15 +2371,9 @@ static int page_translation(I80386* cpu, uint32_t linear_address, int is_write, 
 	I80386_TLB_ENTRY* tlb_entry = NULL;
 
 	if (i80386_search_tlb(cpu, linear_page, &tlb_entry)) {
-		if (user) {
-			if (is_write && !tlb_entry->rw) {
-				page_fault(cpu, la.dword, 0, is_write, user);
-				return 0;
-			}
-			if (!tlb_entry->us) {
-				page_fault(cpu, la.dword, 0, is_write, user);
-				return 0;
-			}
+		if (!page_access_allowed(cpu, user, is_write, tlb_entry->us, tlb_entry->rw)) {
+			page_fault(cpu, la.dword, 0, is_write, user);
+			return 0;
 		}
 		if (physical_address) {
 			*physical_address = (tlb_entry->physical_page << 12) | la.offset;
@@ -2395,6 +2386,23 @@ static int page_translation(I80386* cpu, uint32_t linear_address, int is_write, 
 	/* Read PDE */
 	if (!i80386_read_page_directory_entry(cpu, &pde, la, is_write, user)) {
 		return 0;
+	}
+
+	/* A 4 MiB mapping terminates at the PDE. Bypass the 4 KiB TLB */
+	if (cpu->model == I80386_MODEL_I686 && (cpu->cr4 & I80386_CR4_PSE) && (pde.dword & 0x80)) {
+		if (pde.dword & 0x003FE000U) {
+			cpu->cr2 = linear_address;
+			i80386_exception_code(cpu, EXCEPTION_PF, 9 | (is_write << 1) | (user << 2));
+			return 0;
+		}
+		if (is_write && !pde.dirty) {
+			pde.dirty = 1;
+			write_dword_physical(cpu, (cpu->cr3 & 0xFFFFF000) | (la.dir << 2), pde.dword);
+		}
+		if (physical_address) {
+			*physical_address = (pde.dword & 0xFFC00000U) | (linear_address & 0x003FFFFFU);
+		}
+		return 1;
 	}
 
 	/* Read PTE */
@@ -4390,8 +4398,7 @@ static void mov_cr(I80386* cpu) {
 		return;
 	}
 
-	/* Only 0,2,3 are valid on 386 */
-	if (cpu->modrm.reg == 1 || cpu->modrm.reg > 3) { 
+	if (cpu->modrm.reg == 1 || cpu->modrm.reg > REG_CR4 || (cpu->modrm.reg == REG_CR4 && cpu->model != I80386_MODEL_I686)) {
 		i80386_exception(cpu, EXCEPTION_UD);
 		return;
 	}
@@ -4411,6 +4418,13 @@ static void mov_cr(I80386* cpu) {
 	if (D) {
 		uint32_t reg = reg32_read(cpu, cpu->modrm.rm);
 
+		if (cpu->modrm.reg == REG_CR4) {
+			if (reg & ~(I80386_CR4_PSE | I80386_CR4_OSFXSR | I80386_CR4_OSXMMEXCPT)) {
+				i80386_exception_code(cpu, EXCEPTION_GP, 0);
+				return;
+			}
+			i80386_flush_tlb(cpu);
+		}
 		/* reloading CR3 flushes the TLB */
 		if (cpu->modrm.reg == REG_CR3) {
 			i80386_flush_tlb(cpu);

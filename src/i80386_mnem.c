@@ -707,6 +707,15 @@ int i80386_mnem_page_translation(const I80386_MNEM* mnem, uint32_t linear_addres
 		return 0;
 	}
 
+	if ((mnem->state->cr4 & I80386_CR4_PSE) && (pde.dword & 0x80)) {
+		if (pde.dword & 0x003FE000U) {
+			return 0;
+		}
+		if (physical_address) {
+			*physical_address = (pde.dword & 0xFFC00000U) | (linear_address & 0x003FFFFFU);
+		}
+		return 1;
+	}
 	page_table_address = (pde.page_frame_address << 12) | (la.page << 2);
 	pte.dword = read_dword_physical(mnem, page_table_address);
 	if (!pte.present) {
