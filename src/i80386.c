@@ -4943,14 +4943,26 @@ static void div_accum_rm(I80386* cpu) {
     if (!modrm_get_rm(cpu, &rm)) {
         return;
     }
+    
     if (W) {
+        if (cpu->operand_size) {
+            uint32_t divisor = 0;
+            uint64_t dividend = 0;
+            if (!modrm_read_rm32(cpu, &rm, &divisor)) {
+                return;
+            }
+            dividend = ((uint64_t)cpu->edx << 32) | cpu->eax;
+            i80386_alu_div32(cpu, dividend, divisor, &cpu->eax, &cpu->edx);
+        }
+        else {
         uint16_t tmp = 0;
         uint32_t dividend = 0;
         if (!modrm_read_rm16(cpu, &rm, &tmp)) {
             return;
         }
-        dividend = cpu->dx << 16 | cpu->ax;
+            dividend = (uint32_t)cpu->dx << 16 | cpu->ax;
         i80386_alu_div16(cpu, dividend, tmp, &cpu->ax, &cpu->dx);
+    }
     }
     else {
         uint8_t tmp = 0;
@@ -4968,14 +4980,26 @@ static void idiv_accum_rm(I80386* cpu) {
     if (!modrm_get_rm(cpu, &rm)) {
         return;
     }
+
     if (W) {
+        if (cpu->operand_size) {
+            uint32_t divisor = 0;
+            uint64_t dividend = 0;
+            if (!modrm_read_rm32(cpu, &rm, &divisor)) {
+                return;
+            }
+            dividend = ((uint64_t)cpu->edx << 32) | cpu->eax;
+            i80386_alu_idiv32(cpu, dividend, divisor, &cpu->eax, &cpu->edx);
+        }
+        else {
         uint16_t tmp = 0;
         uint32_t dividend = 0;
         if (!modrm_read_rm16(cpu, &rm, &tmp)) {
             return;
         }
-        dividend = cpu->dx << 16 | cpu->ax;
+            dividend = (uint32_t)cpu->dx << 16 | cpu->ax;
         i80386_alu_idiv16(cpu, dividend, tmp, &cpu->ax, &cpu->dx);
+    }
     }
     else {
         uint8_t tmp = 0;

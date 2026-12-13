@@ -1080,21 +1080,24 @@ void i80386_alu_div32(I80386* cpu, uint64_t dividend, uint32_t divider, uint32_t
     *remainder = r & 0xFFFFFFFF;
 }
 void i80386_alu_idiv32(I80386* cpu, uint64_t dividend, uint32_t divider, uint32_t* quotient, uint32_t* remainder) {
-    if (divider == 0) {
+    int64_t numerator = (int64_t)dividend;
+    int32_t divisor = (int32_t)divider;
+    int64_t result = 0;
+
+    /* Guard the host division against signed overflow */
+    if (!divisor || (numerator == INT64_MIN && divisor == -1)) {
         i80386_exception(cpu, INT_DBZ);
         return;
     }
 
-    int64_t q = (int64_t)dividend / (int64_t)divider;
-    int64_t r = (int64_t)dividend % (int64_t)divider;
-
-    if (q < -2147483648i64 || q > 2147483647i64) {
+    result = numerator / divisor;
+    if (result < INT32_MIN || result > INT32_MAX) {
         i80386_exception(cpu, INT_DBZ);
         return;
     }
 
-    *quotient = q & 0xFFFFFFFF;
-    *remainder = r & 0xFFFFFFFF;
+    *quotient = (uint32_t)result;
+    *remainder = (uint32_t)(numerator % divisor);
 }
 
 void i80386_alu_neg32(I80386* cpu, uint32_t* x1) {
