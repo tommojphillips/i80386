@@ -6,12 +6,12 @@
 #ifndef I80386_H
 #define I80386_H
 
-/* Enable undefined SIB byte behaviour on i80386EX. 
-    SIB is undefined when scale!=0b00 && index==0b100.
-    Base register incorrectly gets multiplied by 1, 2, 4 or 8. */
-#define _386_SIB_UNDEFINED_
-
 #include <stdint.h>
+
+/* Enable undefined SIB byte behaviour on i80386EX. 
+ SIB is undefined when scale!=0b00 && index==0b100.
+ Base register incorrectly gets multiplied by 1, 2, 4 or 8. */
+#define _386_SIB_UNDEFINED_
 
 #define REG_AL 0
 #define REG_CL 1
@@ -409,8 +409,8 @@ typedef struct I80386_DESCRIPTOR_TABLE_REGISTER {
 /* i80386 Descriptor cache register */
 typedef struct I80386_DESCRIPTOR_CACHE {
     I80386_DESCRIPTOR_ACCESS_RIGHTS ar;
-    uint32_t base;                  /* base */
-    uint32_t limit;                 /* limit */
+    uint32_t base;  /* base */
+    uint32_t limit; /* limit */
 } I80386_DESCRIPTOR_CACHE;
 
 /* i80386 Segment register */
@@ -494,11 +494,11 @@ typedef struct I80386_TLB_ENTRY {
     union {
         uint32_t flags;
         struct {
-            uint32_t rw      : 1; /* 0 = read only; 1 = read and write */
-            uint32_t us      : 1; /* 0 = supervisor; 1 = user */		
-            uint32_t valid   : 1; /* 0 = invalid; 1 = valid */
-            uint32_t large   : 1; /* 0 = 4 KiB; 1 = 4 MiB */
-            uint32_t dirty   : 1; /* dirty bit already set in memory */
+            uint32_t rw    : 1; /* 0 = read only; 1 = read and write */
+            uint32_t us    : 1; /* 0 = supervisor; 1 = user */		
+            uint32_t valid : 1; /* 0 = invalid; 1 = valid */
+            uint32_t large : 1; /* 0 = 4 KiB; 1 = 4 MiB */
+            uint32_t dirty : 1; /* dirty bit already set in memory */
         };
     };
 } I80386_TLB_ENTRY;
@@ -769,41 +769,41 @@ typedef struct I80386 {
             uint32_t tr7; /* */
         };
     };
-    I80386_DESCRIPTOR_TABLE_REGISTER gdtr;                         /* global descriptor table register */
-    I80386_DESCRIPTOR_TABLE_REGISTER idtr;                         /* interrupt descriptor table register */
-    I80386_SEGMENT_REGISTER tr;                                    /* task descriptor table register */
-    I80386_SEGMENT_REGISTER ldtr;                                  /* local descriptor table register */
-    I80386_TASK_STATE_SEGMENT tss;
+    I80386_DESCRIPTOR_TABLE_REGISTER gdtr; /* global descriptor table register */
+    I80386_DESCRIPTOR_TABLE_REGISTER idtr; /* interrupt descriptor table register */
+    I80386_SEGMENT_REGISTER tr;            /* task descriptor table register */
+    I80386_SEGMENT_REGISTER ldtr;          /* local descriptor table register */
+    I80386_TASK_STATE_SEGMENT tss;         /* task state segment register */
     union {
-        I80386_PROGRAM_STATUS_WORD psw;                            /* program status word */
-        I80386_EFLAGS eflags;                                      /* extended flags */
+        I80386_PROGRAM_STATUS_WORD psw; /* program status word */
+        I80386_EFLAGS eflags;           /* extended flags */
     };
     union {
-        uint16_t ip;                                               /* 16bit instruction pointer */
-        uint32_t eip;                                              /* 32bit instruction pointer */
+        uint16_t ip;  /* 16bit instruction pointer */
+        uint32_t eip; /* 32bit instruction pointer */
     };
-    I80386_EFFECTIVE_ADDRESS effective_address;                    /* effective address calculation infomation */
-    uint8_t opcode;                                                /* current opcode */
-    I80386_MOD_RM modrm;                                           /* current mod r/m byte */
-    I80386_SIB sib;                                                /* current sib byte */
-    uint8_t segment_override;                                      /* current segment prefix byte */
-    uint8_t lock_prefix;                                           /* current lock prefix byte */
-    uint8_t internal_flags;                                        /* cpu internal flags */
-    uint8_t tf_latch;                                              /* trap latch */
-    uint8_t int_latch;                                             /* interrupt latch */
-    uint8_t int_delay;                                             /* interrupt delay */
-    uint8_t nmi;                                                   /* NMI pin */
-    uint8_t intr;                                                  /* INTR pin */
-    uint8_t intr_type;                                             /* Hardware interrupt type. 0-255 (INTR) */
-    uint8_t instruction_len;                                       /* Instruction length */
-    uint8_t halt;                                                  /* halt state */
-    uint8_t cpl;                                                   /* current privilege level */
-    uint8_t address_size;                                          /* default address size attribute. 0 = 16bit addressing; 1 = 32bit addressing */
-    uint8_t operand_size;                                          /* default operand size attribute. 0 = 16bit operand; 1 = 32bit operand */
-    I80386_EXCEPTION exception;                                    /* exception information */
+    I80386_EFFECTIVE_ADDRESS effective_address; /* effective address calculation infomation */
+    uint8_t opcode;                             /* current opcode */
+    I80386_MOD_RM modrm;                        /* current mod r/m byte */
+    I80386_SIB sib;                             /* current sib byte */
+    uint8_t segment_override;                   /* current segment prefix byte */
+    uint8_t lock_prefix;                        /* current lock prefix byte */
+    uint8_t internal_flags;                     /* cpu internal flags */
+    uint8_t tf_latch;                           /* trap latch */
+    uint8_t int_latch;                          /* interrupt latch */
+    uint8_t int_delay;                          /* interrupt delay */
+    uint8_t nmi;                                /* NMI pin */
+    uint8_t intr;                               /* INTR pin */
+    uint8_t intr_type;                          /* Hardware interrupt type. 0-255 (INTR) */
+    uint8_t instruction_len;                    /* Instruction length */
+    uint8_t halt;                               /* halt state */
+    uint8_t cpl;                                /* current privilege level */
+    uint8_t address_size;                       /* default address size attribute. 0 = 16bit addressing; 1 = 32bit addressing */
+    uint8_t operand_size;                       /* default operand size attribute. 0 = 16bit operand; 1 = 32bit operand */
+    I80386_EXCEPTION exception;                 /* exception information */
     uint64_t cycles;
-    I80386_FUNCS funcs;                                            /* memory function pointers */
-    I80386_TLB tlb;                                                /* translation lookaside buffer */
+    I80386_FUNCS funcs;                         /* memory function pointers */
+    I80386_TLB tlb;                             /* translation lookaside buffer */
     I80386_MODEL model;
     I80386_MSR msr;
 } I80386;
@@ -930,7 +930,7 @@ int i80386_modrm_get_segment(const I80386* cpu, uint8_t address_size, I80386_MOD
 int i80386_modrm_get_offset(const I80386* cpu, uint8_t address_size, I80386_MOD_RM modrm, I80386_SIB sib, I80386_EFFECTIVE_ADDRESS* effective_address,
     I80386_FETCH_BYTE fetch_byte, I80386_FETCH_WORD fetch_word, I80386_FETCH_DWORD fetch_dword, void* user_param);
 
-/* Convert segmented address to a linear address 
+/* Convert segmented address to a linear (virtual) address 
  cpu:            Cpu instance
  base:           Input base
  offset:         Input offset
