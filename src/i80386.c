@@ -2429,6 +2429,52 @@ int i80386_address_translation(I80386* cpu, uint32_t base, uint32_t offset, int 
 	return 1;
 }
 
+/* Model specific registers */
+static int mtrr_type_valid(uint8_t type) {
+	return type == 0 || type == 1 || type == 4 || type == 5 || type == 6;
+}
+static uint64_t* get_msr(I80386* cpu, uint32_t index) {
+	if (index >= 0x200 && index <= 0x20F) {
+		return &cpu->msr.mtrr_variable[index - 0x200];
+	}
+	if (index == 0x250) {
+		return &cpu->msr.mtrr_fixed[0];
+	}
+	if (index == 0x258 || index == 0x259) {
+		return &cpu->msr.mtrr_fixed[1 + index - 0x258];
+	}
+	if (index >= 0x268 && index <= 0x26F) {
+		return &cpu->msr.mtrr_fixed[3 + index - 0x268];
+	}
+	if (index == 0x277) {
+		return &cpu->msr.pat;
+	}
+	if (index == 0x2FF) {
+		return &cpu->msr.mtrr_default;
+	}
+	return NULL;
+}
+static int msr_write_valid(uint32_t index, uint64_t value) {
+	/* P6 variable ranges use physical address bits 35:12 */
+	if (index >= 0x200 && index <= 0x20F) {
+		if (index & 1) {
+			return !(value & ~0xFFFFFF800ULL);
+		}
+		return !(value & ~0xFFFFFF0FFULL) && mtrr_type_valid((uint8_t)value);
+	}
+	if (index == 0x2FF) {
+		return !(value & ~0xCFFULL) && mtrr_type_valid((uint8_t)value);
+	}
+	/* Fixed MTRRs and PAT contain eight memory types. Only PAT allows UC- */
+	for (int i = 0; i < 8; ++i) {
+		uint8_t type = (uint8_t)(value >> (8 * i));
+		if (!mtrr_type_valid(type) && !(index == 0x277 && type == 7)) {
+			return 0;
+		}
+	}
+	return 1;
+}
+
 /* Opcodes */
 
 static void add_rm_imm(I80386* cpu) {
@@ -5891,6 +5937,87 @@ static void clts(I80386* cpu) {
 
 	cpu->msw.ts = 0;
 }
+static int check_i686_system(I80386* cpu, int* status) {
+	if (cpu->model != I80386_MODEL_I686 || cpu->lock_prefix) {
+		i80386_exception(cpu, EXCEPTION_UD);
+		*status = I80386_DECODE_UNDEFINED;
+		return 0;
+	}
+	if (cpu->msw.pe && (cpu->cpl || cpu->eflags.vm)) {
+		i80386_exception_code(cpu, EXCEPTION_GP, 0);
+		*status = I80386_DECODE_OK;
+		return 0;
+	}
+	return 1;
+}
+static int invd(I80386* cpu) {
+	/* Invalidate cache - (0F 08) */
+	int status = I80386_DECODE_OK;
+	if (!check_i686_system(cpu, &status)) {
+		return status;
+	}
+	/* The direct memory bus has no cached lines to discard */
+	return I80386_DECODE_OK;
+}
+static int wbinvd(I80386* cpu) {
+	/* Write back and invalidate cache - (0F 09) */
+	int status = I80386_DECODE_OK;
+	if (!check_i686_system(cpu, &status)) {
+		return status;
+	}
+	/* Writes already reach the memory bus directly */
+	return I80386_DECODE_OK;
+}
+static int wrmsr(I80386* cpu) {
+	/* Write model specific register - (0F 30) */
+	int status = I80386_DECODE_OK;
+	uint64_t* reg = NULL;
+	uint64_t value = 0;
+
+	if (!check_i686_system(cpu, &status)) {
+		return status;
+	}
+	if (cpu->ecx == 0xFE) {
+		/* MTRRCAP is read-only */
+		i80386_exception_code(cpu, EXCEPTION_GP, 0);
+		return I80386_DECODE_OK;
+	}
+	reg = get_msr(cpu, cpu->ecx);
+	if (!reg) {
+		i80386_rollback_instruction(cpu);
+		return I80386_DECODE_UNKNOWN_MSR;
+	}
+	value = ((uint64_t)cpu->edx << 32) | cpu->eax;
+	if (!msr_write_valid(cpu->ecx, value)) {
+		i80386_exception_code(cpu, EXCEPTION_GP, 0);
+		return I80386_DECODE_OK;
+	}
+	*reg = value;
+	return I80386_DECODE_OK;
+}
+static int rdmsr(I80386* cpu) {
+	/* Read model specific register - (0F 32) */
+	int status = I80386_DECODE_OK;
+	uint64_t value = 0;
+
+	if (!check_i686_system(cpu, &status)) {
+		return status;
+	}
+	if (cpu->ecx == 0xFE) {
+		value = 0x508; /* MTRRCAP */
+	}
+	else {
+		const uint64_t* reg = get_msr(cpu, cpu->ecx);
+		if (!reg) {
+			i80386_rollback_instruction(cpu);
+			return I80386_DECODE_UNKNOWN_MSR;
+		}
+		value = *reg;
+	}
+	cpu->eax = (uint32_t)value;
+	cpu->edx = (uint32_t)(value >> 32);
+	return I80386_DECODE_OK;
+}
 static void arpl(I80386* cpu) {
 	/* ARPL Ew,Gw - (63 /r) */
 
@@ -6068,6 +6195,20 @@ static void bsf(I80386* cpu) {
 static void bsr(I80386* cpu) {
 	/* bit search reverse - bsr Ev,Gv - (0F BD) b10111101 */
 	exec_bin_bit_search(cpu, 1);
+}
+
+static int bswap(I80386* cpu) {
+	/* Byte swap - (0F C8+rd) */
+	uint8_t reg = cpu->opcode & 7;
+	uint32_t value = 0;
+	if (cpu->model != I80386_MODEL_I686 || cpu->lock_prefix || !cpu->operand_size) {
+		i80386_exception(cpu, EXCEPTION_UD);
+		return I80386_DECODE_UNDEFINED;
+	}
+	value = reg32_read(cpu, reg);
+	value = (value >> 24) | ((value >> 8) & 0xFF00) | ((value << 8) & 0xFF0000) | (value << 24);
+	reg32_write(cpu, reg, value);
+	return I80386_DECODE_OK;
 }
 
 /* prefix byte */
@@ -6718,6 +6859,11 @@ static int i80386_decode_opcode_0f(I80386* cpu) {
 			loadall(cpu);
 			break;
 
+		case 0x08:
+			return invd(cpu);
+		case 0x09:
+			return wbinvd(cpu);
+
 		case 0x20:
 			mov_cr(cpu);
 			break;
@@ -6736,6 +6882,11 @@ static int i80386_decode_opcode_0f(I80386* cpu) {
 		case 0x26:
 			mov_tr(cpu);
 			break;
+
+		case 0x30:
+			return wrmsr(cpu);
+		case 0x32:
+			return rdmsr(cpu);
 
 		case 0x80:
 		case 0x81:
@@ -6840,6 +6991,16 @@ static int i80386_decode_opcode_0f(I80386* cpu) {
 		case 0xBF:
 			movsx(cpu);
 			break;
+
+		case 0xC8:
+		case 0xC9:
+		case 0xCA:
+		case 0xCB:
+		case 0xCC:
+		case 0xCD:
+		case 0xCE:
+		case 0xCF:
+			return bswap(cpu);
 
 		default:
 			i80386_exception(cpu, EXCEPTION_UD);
@@ -7358,6 +7519,7 @@ static int i80386_decode_instruction(I80386* cpu) {
 }
 
 void i80386_init(I80386* cpu) {
+	cpu->model = I80386_MODEL_386;
 	cpu->funcs.exe_mem_byte = NULL;
 	cpu->funcs.read_mem_byte = NULL;
 	cpu->funcs.write_mem_byte = NULL;
@@ -7407,8 +7569,10 @@ void i80386_reset(I80386* cpu) {
 	cpu->cs.desc.base = 0xFFFF0000;
 	cpu->cs.desc.ar.e = 1;
 
-	cpu->psw.word = 0x2;
+	cpu->cpl = 0;
+	cpu->eflags.dword = 0x2;
 	cpu->msw.word = 0xFFF0;
+	cpu->msr = (I80386_MSR){ .pat = 0x0007040600070406ULL };
 
 	cpu->opcode = 0;
 	cpu->modrm.byte = 0;

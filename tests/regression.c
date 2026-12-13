@@ -220,7 +220,128 @@ static int test_gates(void) {
 	CHECK(read32(0x5FF8) == 0xFFE && read32(0x5FFC) == 0x23);
 	return 0;
 }
+static int test_i686(void) {
+	I80386 cpu;
+	const uint8_t opcodes[] = { 0x08, 0x09, 0x30, 0x32, 0xC8 };
+	const char* names[] = { "invd", "wbinvd", "wrmsr", "rdmsr", "bswap" };
+
+	for (int i = 0; i < 5; ++i) {
+		I80386_MNEM mnem = { 0 };
+		setup(&cpu);
+		CHECK(cpu.model == I80386_MODEL_386);
+		cpu.cs.desc.ar.default_size = 1;
+		ram[0xFFF0] = 0x0F;
+		ram[0xFFF1] = opcodes[i];
+		CHECK(i80386_execute(&cpu) == I80386_DECODE_UNDEFINED);
+		CHECK(cpu.exception.number == 6);
+
+		protected_mode(&cpu);
+		cpu.model = I80386_MODEL_I686;
+		cpu.cs.desc.ar.default_size = 1;
+		ram[0x4000] = 0x0F;
+		ram[0x4001] = opcodes[i];
+		mnem.state = &cpu;
+		mnem.funcs.exe_mem_byte = read_bus;
+		mnem.funcs.read_mem_byte = read_bus;
+		i80386_mnem(&mnem);
+		CHECK(mnem.line.token_count && !strcmp(mnem.line.tokens[0].text, names[i]));
+		cpu.ecx = 0x200;
+		CHECK(i80386_execute(&cpu) == I80386_DECODE_OK && cpu.eip == 0x4002);
+		if (i < 4) {
+			ring3(&cpu);
+			cpu.model = I80386_MODEL_I686;
+			ram[0x4000] = 0x0F;
+			ram[0x4001] = opcodes[i];
+			i80386_execute(&cpu);
+			CHECK(cpu.exception.number == 13 && cpu.eip == 0x3000);
+		}
+	}
+
+	for (int i = 0; i < 8; ++i) {
+		protected_mode(&cpu);
+		cpu.model = I80386_MODEL_I686;
+		cpu.cs.desc.ar.default_size = 1;
+		cpu.general_registers[i].r32 = 0x12345678;
+		cpu.psw.cf = 1;
+		ram[0x4000] = 0x0F;
+		ram[0x4001] = 0xC8 + i;
+		i80386_execute(&cpu);
+		CHECK(cpu.general_registers[i].r32 == 0x78563412 && cpu.psw.cf);
+	}
+	return 0;
+}
+static int test_msr(void) {
+	I80386 cpu;
+	const uint32_t indices[] = { 0x200, 0x20F, 0x250, 0x258, 0x259, 0x268, 0x26F, 0x277, 0x2FF };
+	const uint64_t values[] = { 0xF00000006ULL, 0xFFFFFF800ULL, 1, 4, 5, 6, 0x0606060606060606ULL, 0x0007010600070106ULL, 0xC06 };
+	for (int i = 0; i < 9; ++i) {
+		protected_mode(&cpu);
+		cpu.model = I80386_MODEL_I686;
+		memcpy(&ram[0x4000], "\x0f\x30\x0f\x32", 4);
+		cpu.ecx = indices[i];
+		cpu.eax = (uint32_t)values[i];
+		cpu.edx = (uint32_t)(values[i] >> 32);
+		i80386_execute(&cpu);
+		cpu.eax = 0;
+		cpu.edx = 0;
+		i80386_execute(&cpu);
+		CHECK(cpu.eip == 0x4004 && (((uint64_t)cpu.edx << 32) | cpu.eax) == values[i]);
+	}
+	i80386_reset(&cpu);
+	CHECK(cpu.model == I80386_MODEL_I686 && !cpu.msr.mtrr_default);
+	CHECK(cpu.msr.pat == 0x0007040600070406ULL);
+	memcpy(&ram[0xFFF0], "\x0f\x32\x0f\x30", 4);
+	cpu.ecx = 0xFE;
+	i80386_execute(&cpu);
+	CHECK(cpu.eax == 0x508 && cpu.edx == 0);
+	i80386_execute(&cpu);
+	CHECK(cpu.exception.number == 13);
+
+	protected_mode(&cpu);
+	cpu.model = I80386_MODEL_I686;
+	memcpy(&ram[0x4000], "\x0f\x30", 2);
+	cpu.ecx = 0xFFFFFFFF;
+	CHECK(i80386_execute(&cpu) == I80386_DECODE_UNKNOWN_MSR && cpu.eip == 0x4000);
+	cpu.ecx = 0x200;
+	cpu.eax = 2;
+	i80386_execute(&cpu);
+	CHECK(cpu.exception.number == 13 && cpu.msr.mtrr_variable[0] == 0);
+	return 0;
+}
+static int test_pse(void) {
+	I80386 cpu;
+	uint32_t address = 0;
+	protected_mode(&cpu);
+	cpu.model = I80386_MODEL_I686;
+	memcpy(&ram[0x4000], "\x0f\x22\xe0\x0f\x20\xe1", 6);
+	cpu.eax = 0x610;
+	i80386_execute(&cpu);
+	i80386_execute(&cpu);
+	CHECK(cpu.ecx == 0x610 && cpu.cr4 == 0x610);
+	paging(&cpu);
+	write32(0xA004, 0x800083);
+	CHECK(i80386_page_translation(&cpu, 0x523456, 0, &address));
+	CHECK(address == 0x923456 && read32(0xA004) == 0x8000A3);
+	CHECK(i80386_page_translation(&cpu, 0x7FFFFF, 1, &address));
+	CHECK(address == 0xBFFFFF && read32(0xA004) == 0x8000E3);
+	for (int cached = 0; cached < 2; ++cached) {
+		protected_mode(&cpu);
+		cpu.model = I80386_MODEL_I686;
+		paging(&cpu);
+		write32(0xB018, 0x6001);
+		if (cached) {
+			CHECK(i80386_page_translation(&cpu, 0x6000, 0, &address));
+		}
+		cpu.cr0.wp = 1;
+		CHECK(!i80386_page_translation(&cpu, 0x6000, 1, &address));
+		CHECK(cpu.exception.number == 14 && cpu.cr2 == 0x6000 && read32(cpu.esp) == 3);
+	}
+	return 0;
+}
 int main(void) {
+	CHECK(!test_i686());
+	CHECK(!test_msr());
+	CHECK(!test_pse());
 	CHECK(!test_fetch());
 	CHECK(!test_bits());
 	CHECK(!test_segments());

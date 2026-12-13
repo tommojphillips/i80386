@@ -3918,6 +3918,30 @@ static void clts(I80386_MNEM* mnem) {
 	/* clear TS (0F 06) */
 	add_token(&mnem->line, MNEM_TOKEN_MNEMONIC, "clts", 4, 0, 0);
 }
+static void invd(I80386_MNEM* mnem) {
+	/* (0F 08) */
+	if (mnem->state->model == I80386_MODEL_I686) {
+		add_token(&mnem->line, MNEM_TOKEN_MNEMONIC, "invd", 4, 0, 0);
+	}
+}
+static void wbinvd(I80386_MNEM* mnem) {
+	/* (0F 09) */
+	if (mnem->state->model == I80386_MODEL_I686) {
+		add_token(&mnem->line, MNEM_TOKEN_MNEMONIC, "wbinvd", 6, 0, 0);
+	}
+}
+static void wrmsr(I80386_MNEM* mnem) {
+	/* (0F 30) */
+	if (mnem->state->model == I80386_MODEL_I686) {
+		add_token(&mnem->line, MNEM_TOKEN_MNEMONIC, "wrmsr", 5, 0, 0);
+	}
+}
+static void rdmsr(I80386_MNEM* mnem) {
+	/* (0F 32) */
+	if (mnem->state->model == I80386_MODEL_I686) {
+		add_token(&mnem->line, MNEM_TOKEN_MNEMONIC, "rdmsr", 5, 0, 0);
+	}
+}
 static void arpl(I80386_MNEM* mnem) {
 	/* (63 /r) */
 	add_token(&mnem->line, MNEM_TOKEN_MNEMONIC, "arpl", 4, 0, 0);
@@ -4020,6 +4044,15 @@ static void bsr(I80386_MNEM* mnem) {
 		const char* reg = reg16_mnem[mnem->modrm.reg];
 		add_token(&mnem->line, MNEM_TOKEN_GENERAL_REGISTER, reg, 2, mnem->modrm.reg, 2);
 		modrm_get_token16(mnem, &mnem->line);
+	}
+}
+
+static void bswap(I80386_MNEM* mnem) {
+	/* Byte swap - (0F C8+rd) */
+	if (mnem->state->model == I80386_MODEL_I686 && mnem->operand_size) {
+		uint8_t reg = mnem->opcode & 7;
+		add_token(&mnem->line, MNEM_TOKEN_MNEMONIC, "bswap", 5, 0, 0);
+		add_token(&mnem->line, MNEM_TOKEN_GENERAL_REGISTER, reg32_mnem[reg], 3, reg, 4);
 	}
 }
 
@@ -4346,6 +4379,13 @@ static void i80386_decode_opcode_0f(I80386_MNEM* mnem) {
 			clts(mnem);
 			break;
 
+		case 0x08:
+			invd(mnem);
+			break;
+		case 0x09:
+			wbinvd(mnem);
+			break;
+
 		case 0x20:
 			mov_cr(mnem);
 			break;
@@ -4363,6 +4403,13 @@ static void i80386_decode_opcode_0f(I80386_MNEM* mnem) {
 			break;
 		case 0x26:
 			mov_tr(mnem);
+			break;
+
+		case 0x30:
+			wrmsr(mnem);
+			break;
+		case 0x32:
+			rdmsr(mnem);
 			break;
 
 		case 0x80:
@@ -4467,6 +4514,17 @@ static void i80386_decode_opcode_0f(I80386_MNEM* mnem) {
 		case 0xBE:
 		case 0xBF:
 			movsx(mnem);
+			break;
+
+		case 0xC8:
+		case 0xC9:
+		case 0xCA:
+		case 0xCB:
+		case 0xCC:
+		case 0xCD:
+		case 0xCE:
+		case 0xCF:
+			bswap(mnem);
 			break;
 	}
 }

@@ -77,6 +77,7 @@
 #define I80386_DECODE_REQ_CYCLE    1 /* prefix bytes and string operations require multiple decode cycles */
 #define I80386_DECODE_UNDEFINED    2 /* undefined instruction */
 #define I80386_DECODE_TRIPLE_FAULT 3 /* cpu has triple faulted */
+#define I80386_DECODE_UNKNOWN_MSR  4 /* unimplemented model specific register */
 
 #pragma warning(push)
 #pragma warning(disable : 4201)  /* C4201 - nameless struct */
@@ -148,7 +149,7 @@ typedef struct I80386_CR0 {
 		uint32_t dword;
 		struct {
 			I80386_MACHINE_STATUS_WORD msw;
-			uint8_t r16 : 1; /* rev 16 */
+			uint8_t wp  : 1; /* i686 supervisor write protect */
 			uint8_t r17 : 1; /* rev 17 */
 			uint8_t r18 : 1; /* rev 18 */
 			uint8_t r19 : 1; /* rev 19 */
@@ -646,6 +647,18 @@ typedef struct I80386_LOADALL {
 	uint32_t length;
 } I80386_LOADALL;
 
+typedef enum I80386_MODEL {
+	I80386_MODEL_386,
+	I80386_MODEL_I686
+} I80386_MODEL;
+
+typedef struct I80386_MSR {
+	uint64_t mtrr_variable[16]; /* 8 base/mask pairs */
+	uint64_t mtrr_fixed[11];
+	uint64_t mtrr_default;
+	uint64_t pat;
+} I80386_MSR;
+
 /* i80386 State */
 typedef struct I80386 {
 	union {
@@ -720,6 +733,7 @@ typedef struct I80386 {
 			uint32_t cr1;   /* Reserved */
 			uint32_t cr2;   /* Page fault linear address */
 			uint32_t cr3;   /* Page directory base register (PDBR) */
+			uint32_t cr4;   /* i686 control flags */
 		};
 	};
 	union {
@@ -783,6 +797,8 @@ typedef struct I80386 {
 	uint64_t cycles;
 	I80386_FUNCS funcs;                                            /* memory function pointers */
 	I80386_TLB tlb;                                                /* translation lookaside buffer */
+	I80386_MODEL model;
+	I80386_MSR msr;
 } I80386;
 
 #pragma warning(pop) /* C4201 - nameless struct */
