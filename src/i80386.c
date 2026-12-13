@@ -3134,13 +3134,23 @@ static void cbw(I80386* cpu) {
     }
 }
 static void cwd(I80386* cpu) {
-    /* Convert word to dword (99) b10011001 */
+    /* Convert word/dword to dword/qword (99) b10011001 */
+    if (cpu->operand_size) {
+        if (cpu->eax & 0x80000000) {
+            cpu->edx = 0xFFFFFFFF;
+        }
+        else {
+            cpu->edx = 0;
+        }
+    }
+    else {
     if (cpu->ax & 0x8000) {
         cpu->dx = 0xFFFF;
     }
     else {
         cpu->dx = 0;
     }
+}
 }
 
 static void wait(I80386* cpu) {
