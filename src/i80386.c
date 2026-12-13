@@ -1,5 +1,6 @@
 /* i80386.c
  * Thomas J. Armytage 2025-2026 ( https://github.com/tommojphillips/ )
+ * 
  * Intel 80386 CPU (Intel 80386EX KU80C386EX33)
  */
 
@@ -1275,8 +1276,7 @@ static int exec_bin_bit_search(I80386* cpu, int r) {
     }
 
     if (cpu->operand_size) {
-        uint32_t src;
-
+        uint32_t src = 0;
         if (!modrm_read_rm32(cpu, &rm, &src)) {
             return 0;
         }
@@ -1290,7 +1290,7 @@ static int exec_bin_bit_search(I80386* cpu, int r) {
         cpu->psw.zf = 0;
 
         if (r) {
-            for (int bit = 31; bit >= 0; --bit) {
+            for (int32_t bit = 31; bit >= 0; --bit) {
                 if (src & (1U << bit)) {
                     modrm_write_reg32(cpu, bit);
                     break;
@@ -1307,8 +1307,7 @@ static int exec_bin_bit_search(I80386* cpu, int r) {
         }
     }
     else {
-        uint16_t src;
-
+        uint16_t src = 0;
         if (!modrm_read_rm16(cpu, &rm, &src)) {
             return 0;
         }
@@ -1644,6 +1643,7 @@ static int pop_dword_at(I80386* cpu, uint32_t* offset, uint32_t* value) {
 }
 
 /* Gate functions */
+
 static int i80386_gate_stack(I80386* cpu, uint8_t dpl, I80386_SEGMENT_REGISTER* ss) {
     I80386_DESCRIPTOR_TABLE_ENTRY entry = { 0 };
     uint16_t selector = cpu->tss.stacks[dpl].ss;
@@ -2505,6 +2505,7 @@ int i80386_address_translation(I80386* cpu, uint32_t base, uint32_t offset, int 
 }
 
 /* Model specific registers */
+
 static int mtrr_type_valid(uint8_t type) {
     return type == 0 || type == 1 || type == 4 || type == 5 || type == 6;
 }
@@ -2548,6 +2549,159 @@ static int msr_write_valid(uint32_t index, uint64_t value) {
         }
     }
     return 1;
+}
+
+static int check_i686_system(I80386* cpu, int* status) {
+    if (cpu->model != I80386_MODEL_I686 || cpu->lock_prefix) {
+        i80386_exception(cpu, EXCEPTION_UD);
+        *status = I80386_DECODE_UNDEFINED;
+        return 0;
+    }
+    if (cpu->msw.pe && (cpu->cpl || cpu->eflags.vm)) {
+        i80386_exception_code(cpu, EXCEPTION_GP, 0);
+        *status = I80386_DECODE_OK;
+        return 0;
+    }
+    return 1;
+}
+
+/* Port read/write */
+static uint32_t port_width(const I80386* cpu) {
+    if (!W) {
+        return 1;
+    }
+    if (cpu->operand_size) {
+        return 4;
+    }
+    return 2;
+}
+static uint32_t read_port(const I80386* cpu, uint16_t port) {
+    uint32_t width = port_width(cpu);
+    uint32_t value = 0;
+
+    if (cpu->funcs.read_io) {
+        return cpu->funcs.read_io(cpu->funcs.user_param, port, width);
+    }
+
+    for (uint32_t i = 0; i < width; ++i) {
+        value |= (uint32_t)cpu->funcs.read_io_byte(cpu->funcs.user_param, (uint16_t)(port + i)) << (8 * i);
+    }
+
+    return value;
+}
+static void write_port(const I80386* cpu, uint16_t port, uint32_t value) {
+    uint32_t width = port_width(cpu);
+
+    if (cpu->funcs.write_io) {
+        cpu->funcs.write_io(cpu->funcs.user_param, port, width, value);
+        return;
+    }
+
+    for (uint32_t i = 0; i < width; ++i) {
+        cpu->funcs.write_io_byte(cpu->funcs.user_param, (uint16_t)(port + i), (uint8_t)(value >> (8 * i)));
+    }
+}
+static void read_port_accumulator(I80386* cpu, uint16_t port) {
+    uint32_t value = read_port(cpu, port);
+    if (!W) {
+        cpu->al = (uint8_t)value;
+    }
+    else if (cpu->operand_size) {
+        cpu->eax = value;
+    }
+    else {
+        cpu->ax = (uint16_t)value;
+    }
+}
+
+/* FAR call/jump helpers */
+static void far_jmp_real_mode(I80386* cpu, uint16_t selector, uint32_t offset) {
+    if (!i80386_load_segment_register(cpu, &cpu->cs, SEG_CS, selector)) {
+        return;
+    }
+    cpu->eip = offset;
+}
+static void far_call_real_mode(I80386* cpu, uint16_t selector, uint32_t offset) {
+    uint32_t final_esp = get_stack_pointer(cpu);
+    if (!push_word_at(cpu, &final_esp, cpu->cs.selector)) {
+        return;
+    }
+
+    if (cpu->operand_size) {
+        if (!push_dword_at(cpu, &final_esp, cpu->eip)) {
+            return;
+        }
+    }
+    else {
+        if (!push_word_at(cpu, &final_esp, cpu->ip)) {
+            return;
+        }
+    }
+
+    far_jmp_real_mode(cpu, selector, offset);
+    set_stack_pointer(cpu, final_esp);
+}
+static void far_jmp_protected_mode(I80386* cpu, uint16_t selector, uint32_t offset) {
+    I80386_DESCRIPTOR_TABLE_ENTRY entry = { 0 };
+
+    if (!i80386_read_descriptor_table_entry(cpu, selector, &entry)) {
+        return;
+    }
+
+    if (entry.ar.s) {
+        /* Must be executable */
+        if (!entry.ar.e) {
+            i80386_exception_code(cpu, EXCEPTION_GP, selector);
+            return;
+        }
+
+        far_jmp_real_mode(cpu, selector, offset);
+    }
+    else {
+        switch (entry.ar.type) {
+            case I80386_GATE_TYPE_AVAL_286:
+            case I80386_GATE_TYPE_AVAL_386:
+                i80386_task_switch(cpu, selector, TASK_SWITCH_JMP);
+                break;
+            case I80386_GATE_TYPE_TASK:
+                i80386_task_gate(cpu, &entry, TASK_SWITCH_JMP);
+                break;
+            default:
+                i80386_exception_code(cpu, EXCEPTION_GP, selector);
+                break;
+        }
+    }
+}
+static void far_call_protected_mode(I80386* cpu, uint16_t selector, uint32_t offset) {
+    I80386_DESCRIPTOR_TABLE_ENTRY entry = { 0 };
+
+    if (!i80386_read_descriptor_table_entry(cpu, selector, &entry)) {
+        return;
+    }
+
+    if (entry.ar.s) {
+        /* Must be executable */
+        if (!entry.ar.e) {
+            i80386_exception_code(cpu, EXCEPTION_GP, selector);
+            return;
+        }
+
+        far_call_real_mode(cpu, selector, offset);
+    }
+    else {
+        switch (entry.ar.type) {
+            case I80386_GATE_TYPE_CALL_286:
+            case I80386_GATE_TYPE_CALL_386:
+                i80386_call_gate(cpu, &entry, selector);
+                break;
+            case I80386_GATE_TYPE_TASK:
+                i80386_task_gate(cpu, &entry, TASK_SWITCH_CALL);
+                break;
+            default:
+                i80386_exception_code(cpu, EXCEPTION_GP, selector);
+                break;
+        }
+    }
 }
 
 /* Opcodes */
@@ -3151,7 +3305,7 @@ static void xchg_rm_reg(I80386* cpu) {
 }
 
 static void cbw(I80386* cpu) {
-    /* Convert byte to word (98) b10011000 */
+    /* cbw - Convert byte to word (98) b10011000 */
     if (cpu->al & 0x80) {
         cpu->ah = 0xFF;
     }
@@ -3160,8 +3314,9 @@ static void cbw(I80386* cpu) {
     }
 }
 static void cwd(I80386* cpu) {
-    /* Convert word/dword to dword/qword (99) b10011001 */
+    /* cwd/cdq - Convert word/dword to dword/qword (99) b10011001 */
     if (cpu->operand_size) {
+        /* cdq */
         if (cpu->eax & 0x80000000) {
             cpu->edx = 0xFFFFFFFF;
         }
@@ -3170,13 +3325,14 @@ static void cwd(I80386* cpu) {
         }
     }
     else {
+        /* cwd */
         if (cpu->ax & 0x8000) {
             cpu->dx = 0xFFFF;
         }
         else {
             cpu->dx = 0;
         }
-    }    
+    }
 }
 
 static void wait(I80386* cpu) {
@@ -3718,124 +3874,6 @@ static void jcxz(I80386* cpu) {
         }
     }
 }
-
-static void far_jmp_protected_mode(I80386* cpu, uint16_t selector, uint32_t offset) {
-    I80386_DESCRIPTOR_TABLE_ENTRY entry = { 0 };
-
-    if (!i80386_read_descriptor_table_entry(cpu, selector, &entry)) {
-        return;
-    }
-
-    if (entry.ar.s) {
-        /* Must be executable */
-        if (!entry.ar.e) {
-            i80386_exception_code(cpu, EXCEPTION_GP, selector);
-            return;
-        }
-
-        /* commit register values */
-        if (!i80386_load_segment_register(cpu, &cpu->cs, SEG_CS, selector)) {
-            return;
-        }
-        cpu->eip = offset;
-    }
-    else {
-        switch (entry.ar.type) {
-            case I80386_GATE_TYPE_AVAL_286:
-            case I80386_GATE_TYPE_AVAL_386:
-                i80386_task_switch(cpu, selector, TASK_SWITCH_JMP);
-                break;
-            case I80386_GATE_TYPE_TASK:
-                i80386_task_gate(cpu, &entry, TASK_SWITCH_JMP);
-                break;
-            default:
-                i80386_exception_code(cpu, EXCEPTION_GP, selector);
-                break;
-        }
-    }
-}
-static void far_jmp_real_mode(I80386* cpu, uint16_t selector, uint32_t offset) {
-    if (!i80386_load_segment_register(cpu, &cpu->cs, SEG_CS, selector)) {
-        return;
-    }
-    cpu->eip = offset;
-}
-static void far_call_protected_mode(I80386* cpu, uint16_t selector, uint32_t offset) {
-    I80386_DESCRIPTOR_TABLE_ENTRY entry = { 0 };
-    uint32_t final_esp = get_stack_pointer(cpu);
-
-    if (!i80386_read_descriptor_table_entry(cpu, selector, &entry)) {
-        return;
-    }
-
-    if (entry.ar.s) {
-        /* Must be executable */
-        if (!entry.ar.e) {
-            i80386_exception_code(cpu, EXCEPTION_GP, selector);
-            return;
-        }
-
-        /* push frame */
-        if (!push_word_at(cpu, &final_esp, cpu->cs.selector)) {
-            return;
-        }
-        if (cpu->operand_size) {
-            if (!push_dword_at(cpu, &final_esp, cpu->eip)) {
-                return;
-            }
-        }
-        else {
-            if (!push_word_at(cpu, &final_esp, cpu->ip)) {
-                return;
-            }
-        }
-
-        /* commit register values */
-        if (!i80386_load_segment_register(cpu, &cpu->cs, SEG_CS, selector)) {
-            return;
-        }
-        cpu->eip = offset;
-        set_stack_pointer(cpu, final_esp);
-        }
-        else {
-        switch (entry.ar.type) {
-            case I80386_GATE_TYPE_CALL_286:
-            case I80386_GATE_TYPE_CALL_386:
-                i80386_call_gate(cpu, &entry, selector);				
-                break;
-            case I80386_GATE_TYPE_TASK:
-                i80386_task_gate(cpu, &entry, TASK_SWITCH_CALL);
-                break;
-            default:
-                i80386_exception_code(cpu, EXCEPTION_GP, selector);
-                break;
-        }
-    }
-}
-static void far_call_real_mode(I80386* cpu, uint16_t selector, uint32_t offset) {
-    uint32_t final_esp = get_stack_pointer(cpu);
-    if (!push_word_at(cpu, &final_esp, cpu->cs.selector)) {
-        return;
-    }
-
-    if (cpu->operand_size) {
-        if (!push_dword_at(cpu, &final_esp, cpu->eip)) {
-            return;
-        }
-    }
-    else {
-        if (!push_word_at(cpu, &final_esp, cpu->ip)) {
-            return;
-        }
-    }
-
-    /* commit register values */
-    if (!i80386_load_segment_register(cpu, &cpu->cs, SEG_CS, selector)) {
-        return;
-    }
-    cpu->eip = offset;
-    set_stack_pointer(cpu, final_esp);
-    }
 
 static void jmp_intra_direct_short(I80386* cpu) {
     /* jmp Jb - (EB) b11101011 */
@@ -5427,56 +5465,6 @@ static void scas(I80386* cpu) {
         cpu->cx = counter & 0xFFFF;
     }
 }
-static uint32_t port_width(const I80386* cpu) {
-    if (!W) {
-        return 1;
-    }
-    if (cpu->operand_size) {
-        return 4;
-    }
-    return 2;
-}
-
-static uint32_t read_port(const I80386* cpu, uint16_t port) {
-    uint32_t width = port_width(cpu);
-    uint32_t value = 0;
-
-    if (cpu->funcs.read_io) {
-        return cpu->funcs.read_io(cpu->funcs.user_param, port, width);
-    }
-
-    for (uint32_t i = 0; i < width; ++i) {
-        value |= (uint32_t)cpu->funcs.read_io_byte(cpu->funcs.user_param, (uint16_t)(port + i)) << (8 * i);
-    }
-
-    return value;
-}
-
-static void write_port(const I80386* cpu, uint16_t port, uint32_t value) {
-    uint32_t width = port_width(cpu);
-
-    if (cpu->funcs.write_io) {
-        cpu->funcs.write_io(cpu->funcs.user_param, port, width, value);
-        return;
-    }
-
-    for (uint32_t i = 0; i < width; ++i) {
-        cpu->funcs.write_io_byte(cpu->funcs.user_param, (uint16_t)(port + i), (uint8_t)(value >> (8 * i)));
-    }
-}
-
-static void read_port_accumulator(I80386* cpu, uint16_t port) {
-    uint32_t value = read_port(cpu, port);
-    if (!W) {
-        cpu->al = (uint8_t)value;
-    }
-    else if (cpu->operand_size) {
-        cpu->eax = value;
-    }
-    else {
-        cpu->ax = (uint16_t)value;
-    }
-}
 
 static void ins(I80386* cpu) {
     /* ins [ES:eDI], DX (6C/6D) b0110110W */
@@ -6071,19 +6059,7 @@ static void clts(I80386* cpu) {
 
     cpu->msw.ts = 0;
 }
-static int check_i686_system(I80386* cpu, int* status) {
-    if (cpu->model != I80386_MODEL_I686 || cpu->lock_prefix) {
-        i80386_exception(cpu, EXCEPTION_UD);
-        *status = I80386_DECODE_UNDEFINED;
-        return 0;
-    }
-    if (cpu->msw.pe && (cpu->cpl || cpu->eflags.vm)) {
-        i80386_exception_code(cpu, EXCEPTION_GP, 0);
-        *status = I80386_DECODE_OK;
-        return 0;
-    }
-    return 1;
-}
+
 static int invd(I80386* cpu) {
     /* Invalidate cache - (0F 08) */
     int status = I80386_DECODE_OK;
@@ -6340,7 +6316,6 @@ static void bsr(I80386* cpu) {
     /* bit search reverse - bsr Ev,Gv - (0F BD) b10111101 */
     exec_bin_bit_search(cpu, 1);
 }
-
 static int bswap(I80386* cpu) {
     /* Byte swap - (0F C8+rd) */
     uint8_t reg = cpu->opcode & 7;
@@ -6719,6 +6694,7 @@ static int i80386_fetch(I80386* cpu) {
     cpu->exception.tf_number = 0;
     cpu->exception.code = 0;
     cpu->exception.state = I80386_EXCEPTION_STATE_NONE;
+
     if (!fetch_byte(cpu, &cpu->opcode)) {
         return 0;
     }
@@ -6834,7 +6810,7 @@ static int i80386_decode_opcode_f6(I80386* cpu) {
         case 0b000:
             test_rm_imm(cpu);
             break;
-        case 0b001: /* todo: is this valid on 80386? */
+        case 0b001: /* todo: is this valid on i80386+? */
             test_rm_imm(cpu);
             break;
         case 0b010:
@@ -6870,7 +6846,6 @@ static int i80386_decode_opcode_fe(I80386* cpu) {
         case 0b001:
             dec_rm(cpu);
             break;
-
         case 0b010:
         case 0b011:
         case 0b100:
@@ -6909,7 +6884,7 @@ static int i80386_decode_opcode_ff(I80386* cpu) {
         case 0b110:
             push_rm(cpu);
             break;
-        case 0b111: /* todo: is this valid on 80386? */
+        case 0b111: /* todo: is this valid on i80386+? */
             push_rm(cpu);
             break;
     }
