@@ -153,28 +153,19 @@ static uint32_t get_instruction_pointer(I80386* cpu) {
 	}
 }
 
+static int segment_bounds(const I80386_DESCRIPTOR_CACHE* desc, uint32_t offset, uint32_t size) {
+	uint32_t max = desc->limit;
+	if (!desc->ar.e && desc->ar.expand_down) {
+		if (offset <= desc->limit) {
+			return 0;
+		}
+		max = desc->ar.big ? 0xFFFFFFFF : 0xFFFF;
+	}
+	return size && offset <= max && size - 1 <= max - offset;
+}
 static int segment_limit_check(I80386* cpu, uint8_t sreg_index, uint32_t offset, uint32_t size) {
-	if (!cpu->segment_registers[sreg_index].desc.ar.e && cpu->segment_registers[sreg_index].desc.ar.expand_down) {
-		/* expand-down <limit>....0xFFFF(FFFF) */
-		uint32_t max = cpu->segment_registers[sreg_index].desc.ar.big ? 0xFFFFFFFF : 0xFFFF;
-
-		if (offset <= cpu->segment_registers[sreg_index].desc.limit) {
-			return 0;
-		}
-		if (size - 1 > max - offset) {
-			return 0;
-		}
-	}
-	else {
-		/* expand-up 0x00000000...<limit> */
-		if (offset > cpu->segment_registers[sreg_index].desc.limit) {
-			return 0;
-		}
-		if (size - 1 > cpu->segment_registers[sreg_index].desc.limit - offset) {
-			return 0;
-		}
-	}
-	return 1;
+	const I80386_DESCRIPTOR_CACHE* desc = &cpu->segment_registers[sreg_index].desc;
+	return desc->ar.present && segment_bounds(desc, offset, size);
 }
 static int segment_read_check(I80386* cpu, uint8_t sreg_index, uint32_t offset, uint32_t size) {
 	if (!segment_limit_check(cpu, sreg_index, offset, size)) {
@@ -7628,20 +7619,17 @@ void i80386_update_segment_descriptor_cache(const I80386_DESCRIPTOR_TABLE_ENTRY*
 	}
 }
 int i80386_load_segment_register(I80386* cpu, I80386_SEGMENT_REGISTER* sreg, int sreg_index, uint16_t selector) {
-	if (!cpu->msw.pe) {
-		/* Real mode */
+	if (!cpu->msw.pe || cpu->eflags.vm) {
+		/* Real and virtual 8086 mode */
 		sreg->selector = selector;
 		sreg->desc.base = (uint32_t)selector << 4;
 		sreg->desc.limit = 0x0000FFFF;
 		sreg->desc.ar.word = 0;
-		return 1;
-	}
-	else if (cpu->eflags.vm) {
-		/* Virtual 8086 mode */
-		sreg->selector = selector;
-		sreg->desc.base = (uint32_t)selector << 4;
-		sreg->desc.limit = 0x0000FFFF;
-		sreg->desc.ar.word = 0;
+		sreg->desc.ar.present = 1;
+		sreg->desc.ar.s = 1;
+		sreg->desc.ar.e = sreg_index == SEG_CS;
+		sreg->desc.ar.rw = 1;
+		sreg->desc.ar.dpl = cpu->eflags.vm ? 3 : 0;
 		return 1;
 	}
 	else {
@@ -7650,7 +7638,7 @@ int i80386_load_segment_register(I80386* cpu, I80386_SEGMENT_REGISTER* sreg, int
 		int sr_load = SR_LOAD_NORMAL;
 		I80386_DESCRIPTOR_TABLE_ENTRY entry = { 0 };
 		uint8_t	rpl = selector & 0x3;
-		uint16_t index = selector & 0xFFF8;
+		uint16_t selector_id = selector & 0xFFFC;
 
 		if (sreg_index == SEG_CS_INT) {
 			sr_type = SR_TYPE_CODE;
@@ -7673,7 +7661,7 @@ int i80386_load_segment_register(I80386* cpu, I80386_SEGMENT_REGISTER* sreg, int
 		}
 
 		/* Read descriptor */
-		if (index != 0) {
+		if (selector_id != 0) {
 			if (!i80386_read_descriptor_table_entry(cpu, selector, &entry)) {
 				return 0;
 			}
@@ -7681,32 +7669,28 @@ int i80386_load_segment_register(I80386* cpu, I80386_SEGMENT_REGISTER* sreg, int
 
 		switch (sr_type) {
 			case SR_TYPE_DATA:
-				if (index == 0) {
+				if (selector_id == 0) {
 					/* ES/DS/FS/GS are allowed to be loaded with a null selector. */
 					break;
 				}
 
-				/* Must be present */
+				/* Data and non-conforming code check both CPL and RPL */
+				if (!entry.ar.s || (entry.ar.e && !entry.ar.rw)) {
+					i80386_exception_code(cpu, EXCEPTION_GP, selector_id);
+					return 0;
+				}
+				if ((!entry.ar.e || !entry.ar.conforming) && (cpu->cpl > entry.ar.dpl || rpl > entry.ar.dpl)) {
+					i80386_exception_code(cpu, EXCEPTION_GP, selector_id);
+					return 0;
+				}
 				if (!entry.ar.present) {
-					i80386_exception_code(cpu, EXCEPTION_NP, selector);
-					return 0;
-				}
-
-				/* Cannot be system */
-				if (!entry.ar.s) {
-					i80386_exception_code(cpu, EXCEPTION_GP, selector);
-					return 0;
-				}
-
-				/* Must be readable */
-				if (entry.ar.e && !entry.ar.rw) {
-					i80386_exception_code(cpu, EXCEPTION_GP, selector);
+					i80386_exception_code(cpu, EXCEPTION_NP, selector_id);
 					return 0;
 				}
 				break;
 			case SR_TYPE_CODE:
 				/* CS cannot have a NULL selector */
-				if (index == 0) {
+				if (selector_id == 0) {
 					i80386_exception_code(cpu, EXCEPTION_GP, selector);
 					return 0;
 				}
@@ -7760,45 +7744,19 @@ int i80386_load_segment_register(I80386* cpu, I80386_SEGMENT_REGISTER* sreg, int
 				}
 				break;
 			case SR_TYPE_STACK:
-				/* SS cannot have a NULL selector */
-				if (index == 0) {
-					i80386_exception_code(cpu, EXCEPTION_SS, selector);
+				/* SS must name writable data at the current privilege level */
+				if (!selector_id || rpl != cpu->cpl || entry.ar.dpl != cpu->cpl || !entry.ar.s || entry.ar.e || !entry.ar.rw) {
+					i80386_exception_code(cpu, EXCEPTION_GP, selector_id);
 					return 0;
 				}
-
-				/* Must be present */
 				if (!entry.ar.present) {
-					i80386_exception_code(cpu, EXCEPTION_SS, selector);
-					return 0;
-				}
-
-				/* Cannot be system */
-				if (!entry.ar.s) {
-					i80386_exception_code(cpu, EXCEPTION_SS, selector);
-					return 0;
-				}
-
-				/* Cannot be executable */
-				if (entry.ar.e) {
-					i80386_exception_code(cpu, EXCEPTION_GP, selector);
-					return 0;
-				}
-
-				/* Must be writable */
-				if (!entry.ar.rw) {
-					i80386_exception_code(cpu, EXCEPTION_GP, selector);
-					return 0;
-				}
-
-				/* CPL must == DPL */
-				if (cpu->cpl != entry.ar.dpl) {
-					i80386_exception_code(cpu, EXCEPTION_GP, selector);
+					i80386_exception_code(cpu, EXCEPTION_SS, selector_id);
 					return 0;
 				}
 				break;
 			case SR_TYPE_LDT:
 				/* LDT is allowed to be loaded with a null selector. */
-				if (index == 0) {
+				if (selector_id == 0) {
 					break;
 				}
 
@@ -7828,7 +7786,7 @@ int i80386_load_segment_register(I80386* cpu, I80386_SEGMENT_REGISTER* sreg, int
 				break;
 			case SR_TYPE_TR:
 				/* todo: is TR allowed to be loaded with a null selector? */
-				if (index == 0) {
+				if (selector_id == 0) {
 					break;
 				}
 

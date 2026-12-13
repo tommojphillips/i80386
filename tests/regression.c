@@ -121,9 +121,34 @@ static int test_bits(void) {
 	}
 	return 0;
 }
+static int test_segments(void) {
+	I80386 cpu;
+	setup(&cpu);
+	cpu.ax = 0x100;
+	memcpy(&ram[0xFFF0], "\x8e\xd8\xa2\x01\x00", 5);
+	i80386_execute(&cpu);
+	cpu.al = 0x5A;
+	i80386_execute(&cpu);
+	CHECK(ram[0x1001] == 0x5A);
+	const uint32_t offsets[] = { 0x7FFF, 0x8000, 0xFFFF, 0x10000 };
+	for (int i = 0; i < 4; ++i) {
+		uint32_t offset = offsets[i];
+		protected_mode(&cpu);
+		cpu.ds.desc.ar.expand_down = 1;
+		cpu.ds.desc.limit = 0x7FFF;
+		memcpy(&ram[0x4000], "\x67\xa0", 2);
+		write32(0x4002, offset);
+		i80386_execute(&cpu);
+		CHECK(cpu.exception.number == (offset == 0x7FFF || offset == 0x10000 ? 13 : 0));
+	}
+	protected_mode(&cpu);
+	CHECK(!i80386_load_segment_register(&cpu, &cpu.ds, SEG_DS, 0x13));
+	return 0;
+}
 int main(void) {
 	CHECK(!test_fetch());
 	CHECK(!test_bits());
+	CHECK(!test_segments());
 	puts("i80386 regression tests passed");
 	return 0;
 }
