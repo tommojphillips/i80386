@@ -1,12 +1,14 @@
 /* i80386.c
- * Thomas J. Armytage 2025-2026 ( https://github.com/tommojphillips/ )
- * 
- * Intel 80386 CPU (Intel 80386EX KU80C386EX33)
+ * Copyright (C) 2025-2026 Thomas J. Armytage
+ * https://github.com/tommojphillips/
+ *
+ * Intel x86 CPU (i386, i486, i586, i686)
  */
 
 #include <stdint.h>
 
 #include "i80386.h"
+#include "i80386_bus.h"
 #include "i80386_alu.h"
 #include "sign_extend.h"
 
@@ -132,7 +134,7 @@ static void i80386_rollback_instruction(I80386* cpu) {
         cpu->eip -= cpu->instruction_len;
     }
     else {
-        cpu->ip -= cpu->instruction_len;
+        cpu->ip -= cpu->instruction_len & 0xFFFF;
     }
     cpu->instruction_len = 0;
 }
@@ -2349,10 +2351,10 @@ static void i80386_check_interrupts(I80386* cpu) {
     }
 
     /* latch int flag for next cycle */
-    cpu->int_latch = cpu->psw.in;
+    cpu->int_latch = (uint8_t)cpu->psw.in;
 
     /* latch trap flag for next cycle */
-    cpu->tf_latch = cpu->psw.tf;
+    cpu->tf_latch = (uint8_t)cpu->psw.tf;
 }
 static int i80386_check_halt(I80386* cpu) {
     if (cpu->halt) {
@@ -2372,13 +2374,13 @@ static int page_access_allowed(const I80386* cpu, int user, int is_write, int us
     if (user && !us) {
         return 0;
     }
-    if (is_write && !rw && (user || (cpu->model == I80386_MODEL_I686 && cpu->cr0.wp))) {
+    if (is_write && !rw && (user || (cpu->model == CPU_MODEL_I686 && cpu->cr0.wp))) {
         return 0;
     }
     return 1;
 }
 static int i80386_large_page(const I80386* cpu, const I80386_PAGE_TABLE_ENTRY* pde) {
-    return cpu->model == I80386_MODEL_I686 && (cpu->cr4 & I80386_CR4_PSE) && (pde->dword & 0x80);
+    return cpu->model == CPU_MODEL_I686 && (cpu->cr4 & I80386_CR4_PSE) && (pde->dword & 0x80);
 }
 static int i80386_read_page_directory_entry(I80386* cpu, I80386_PAGE_TABLE_ENTRY* pde, I80386_LINEAR_ADDRESS la, int is_write, int user) {
     uint32_t pde_address = 0;
@@ -2400,7 +2402,7 @@ static int i80386_read_page_directory_entry(I80386* cpu, I80386_PAGE_TABLE_ENTRY
     if (i80386_large_page(cpu, pde)) {
         if (pde->dword & 0x003FE000U) {
             cpu->cr2 = la.dword;
-            i80386_exception_code(cpu, EXCEPTION_PF, 9 | (is_write << 1) | (user << 2));
+            i80386_exception_code(cpu, EXCEPTION_PF, 9 | ((uint16_t)is_write << 1) | ((uint16_t)user << 2));
             return 0;
         }
         if (is_write) {
@@ -2552,7 +2554,7 @@ static int msr_write_valid(uint32_t index, uint64_t value) {
 }
 
 static int check_i686_system(I80386* cpu, int* status) {
-    if (cpu->model != I80386_MODEL_I686 || cpu->lock_prefix) {
+    if (cpu->model != CPU_MODEL_I686 || cpu->lock_prefix) {
         i80386_exception(cpu, EXCEPTION_UD);
         *status = I80386_DECODE_UNDEFINED;
         return 0;
@@ -4513,7 +4515,7 @@ static void mov_cr(I80386* cpu) {
         return;
     }
 
-    if (cpu->modrm.reg == 1 || cpu->modrm.reg > REG_CR4 || (cpu->modrm.reg == REG_CR4 && cpu->model != I80386_MODEL_I686)) {
+    if (cpu->modrm.reg == 1 || cpu->modrm.reg > REG_CR4 || (cpu->modrm.reg == REG_CR4 && cpu->model != CPU_MODEL_I686)) {
         i80386_exception(cpu, EXCEPTION_UD);
         return;
     }
@@ -4534,13 +4536,13 @@ static void mov_cr(I80386* cpu) {
         uint32_t reg = reg32_read(cpu, cpu->modrm.rm);
 
         if (cpu->modrm.reg == REG_CR4) {
-            if (reg & ~(I80386_CR4_PSE | I80386_CR4_OSFXSR | I80386_CR4_OSXMMEXCPT)) {
+            if (reg & ~(I80386_CR4_TSD | I80386_CR4_PSE | I80386_CR4_OSFXSR | I80386_CR4_OSXMMEXCPT)) {
                 i80386_exception_code(cpu, EXCEPTION_GP, 0);
                 return;
             }
             i80386_flush_tlb(cpu);
         }
-        if (cpu->model == I80386_MODEL_I686 && cpu->modrm.reg == REG_CR0 && (reg & (I80386_CR0_CD | I80386_CR0_NW)) == I80386_CR0_NW) {
+        if (cpu->model == CPU_MODEL_I686 && cpu->modrm.reg == REG_CR0 && (reg & (I80386_CR0_CD | I80386_CR0_NW)) == I80386_CR0_NW) {
             i80386_exception_code(cpu, EXCEPTION_GP, 0);
             return;
         }
@@ -4767,12 +4769,21 @@ static void lea(I80386* cpu) {
 
 static void not(I80386* cpu) {
     /* not reg (F6/F7, R/M reg = b010) b1111011W */
-    if (W) {
-        I80386_OPERAND rm = { 0 };
-        uint16_t tmp = 0;
-        if (!modrm_get_rm(cpu, &rm)) {
+    I80386_OPERAND rm = { 0 };
+    if (!modrm_get_rm(cpu, &rm)) {
+        return;
+    }
+
+    if (!W) {
+        uint8_t tmp = 0;
+        if (!modrm_read_rm8(cpu, &rm, &tmp)) {
             return;
         }
+        i80386_alu_not8(cpu, &tmp);
+        modrm_write_rm8(cpu, &rm, tmp);
+    }
+    else if (!cpu->operand_size) {
+        uint16_t tmp = 0;
         if (!modrm_read_rm16(cpu, &rm, &tmp)) {
             return;
         }
@@ -4780,43 +4791,44 @@ static void not(I80386* cpu) {
         modrm_write_rm16(cpu, &rm, tmp);
     }
     else {
-        I80386_OPERAND rm = { 0 };
-        uint8_t tmp = 0;
-        if (!modrm_get_rm(cpu, &rm)) {
+        uint32_t tmp = 0;
+        if (!modrm_read_rm32(cpu, &rm, &tmp)) {
             return;
         }
-        if (!modrm_read_rm8(cpu, &rm, &tmp)) {
-            return;
-        }
-        i80386_alu_not8(cpu, &tmp);
-        modrm_write_rm8(cpu, &rm, tmp);
+        i80386_alu_not32(cpu, &tmp);
+        modrm_write_rm32(cpu, &rm, tmp);
     }
 }
 static void neg(I80386* cpu) {
     /* neg reg (F6/F7, R/M reg = b011) b1111011W */	
-    if (W) {
-        I80386_OPERAND rm = { 0 };
-        uint16_t tmp = 0;
-        if (!modrm_get_rm(cpu, &rm)) {
+    I80386_OPERAND rm = { 0 };
+    if (!modrm_get_rm(cpu, &rm)) {
+        return;
+    }
+
+    if (!W) {
+        uint8_t tmp = 0;
+        if (!modrm_read_rm8(cpu, &rm, &tmp)) {
             return;
         }
-        if(!modrm_read_rm16(cpu, &rm, &tmp)) {
+        i80386_alu_neg8(cpu, &tmp);
+        modrm_write_rm8(cpu, &rm, tmp);
+    }
+    else if (!cpu->operand_size) {
+        uint16_t tmp = 0;
+        if (!modrm_read_rm16(cpu, &rm, &tmp)) {
             return;
         }
         i80386_alu_neg16(cpu, &tmp);
         modrm_write_rm16(cpu, &rm, tmp);
     }
     else {
-        I80386_OPERAND rm = { 0 };
-        uint8_t tmp = 0;
-        if (!modrm_get_rm(cpu, &rm)) {
+        uint32_t tmp = 0;
+        if (!modrm_read_rm32(cpu, &rm, &tmp)) {
             return;
         }
-        if(!modrm_read_rm8(cpu, &rm, &tmp)) {
-            return;
-        }
-        i80386_alu_neg8(cpu, &tmp);
-        modrm_write_rm8(cpu, &rm, tmp);
+        i80386_alu_neg32(cpu, &tmp);
+        modrm_write_rm32(cpu, &rm, tmp);
     }
 }
 
@@ -6066,12 +6078,12 @@ static int invd(I80386* cpu) {
     if (!check_i686_system(cpu, &status)) {
         return status;
     }
-    if (!cpu->funcs.invalidate_cache) {
+    if (!cpu->bus) {
         /* The direct memory bus has no cached lines to discard */
         return I80386_DECODE_OK;
     }
 
-    cpu->funcs.invalidate_cache(cpu->funcs.user_param, 0);
+    i80386_invalidate_cache(cpu->bus, 0);
     return I80386_DECODE_OK;
 }
 static int wbinvd(I80386* cpu) {
@@ -6080,12 +6092,12 @@ static int wbinvd(I80386* cpu) {
     if (!check_i686_system(cpu, &status)) {
         return status;
     }
-    if (!cpu->funcs.invalidate_cache) {
+    if (!cpu->bus) {
         /* Writes already reach the memory bus directly */
         return I80386_DECODE_OK;
     }
 
-    cpu->funcs.invalidate_cache(cpu->funcs.user_param, 1);
+    i80386_invalidate_cache(cpu->bus, 1);
     return I80386_DECODE_OK;
 }
 static int wrmsr(I80386* cpu) {
@@ -6102,6 +6114,11 @@ static int wrmsr(I80386* cpu) {
         i80386_exception_code(cpu, EXCEPTION_GP, 0);
         return I80386_DECODE_OK;
     }
+    if (cpu->ecx == 0x10) {
+        /* P6 writes the low half of the TSC and clears the high half */
+        cpu->cycles = cpu->eax;
+        return I80386_DECODE_OK;
+    }
     reg = get_msr(cpu, cpu->ecx);
     if (!reg) {
         i80386_rollback_instruction(cpu);
@@ -6115,6 +6132,22 @@ static int wrmsr(I80386* cpu) {
     *reg = value;
     return I80386_DECODE_OK;
 }
+static int rdtsc(I80386* cpu) {
+    /* Read time-stamp counter - (0F 31) */
+    if (cpu->model != CPU_MODEL_I686 || cpu->lock_prefix) {
+        i80386_exception(cpu, EXCEPTION_UD);
+        return I80386_DECODE_UNDEFINED;
+    }
+
+    if ((cpu->cr4 & I80386_CR4_TSD) && cpu->msw.pe && (cpu->cpl || cpu->eflags.vm)) {
+        i80386_exception_code(cpu, EXCEPTION_GP, 0);
+        return I80386_DECODE_OK;
+    }
+
+    cpu->eax = (uint32_t)cpu->cycles;
+    cpu->edx = (uint32_t)(cpu->cycles >> 32);
+    return I80386_DECODE_OK;
+}
 static int rdmsr(I80386* cpu) {
     /* Read model specific register - (0F 32) */
     int status = I80386_DECODE_OK;
@@ -6123,7 +6156,10 @@ static int rdmsr(I80386* cpu) {
     if (!check_i686_system(cpu, &status)) {
         return status;
     }
-    if (cpu->ecx == 0xFE) {
+    if (cpu->ecx == 0x10) {
+        value = cpu->cycles;
+    }
+    else if (cpu->ecx == 0xFE) {
         value = 0x508; /* MTRRCAP */
     }
     else {
@@ -6320,7 +6356,7 @@ static int bswap(I80386* cpu) {
     /* Byte swap - (0F C8+rd) */
     uint8_t reg = cpu->opcode & 7;
     uint32_t value = 0;
-    if (cpu->model != I80386_MODEL_I686 || cpu->lock_prefix || !cpu->operand_size) {
+    if (cpu->model != CPU_MODEL_I686 || cpu->lock_prefix || !cpu->operand_size) {
         i80386_exception(cpu, EXCEPTION_UD);
         return I80386_DECODE_UNDEFINED;
     }
@@ -7004,6 +7040,8 @@ static int i80386_decode_opcode_0f(I80386* cpu) {
 
         case 0x30:
             return wrmsr(cpu);
+        case 0x31:
+            return rdtsc(cpu);
         case 0x32:
             return rdmsr(cpu);
 
@@ -7587,7 +7625,7 @@ static int i80386_decode_opcode(I80386* cpu) {
             break;
 
         case 0xF0:
-        case 0xF1: /* 8086 undocumented; Decodes identically to 0xF0. todo: is this valid on 386? */
+        case 0xF1: /* 8086 undocumented; Decodes identically to 0xF0. todo: is this valid on i80386+? */
             return lock(cpu);
         case 0xF2:
         case 0xF3:
@@ -7637,110 +7675,53 @@ static int i80386_decode_instruction(I80386* cpu) {
     return r;
 }
 
-void i80386_init(I80386* cpu) {
-    cpu->model = I80386_MODEL_386;
-    cpu->funcs.exe_mem_byte = NULL;
-    cpu->funcs.read_mem_byte = NULL;
-    cpu->funcs.write_mem_byte = NULL;
-    cpu->funcs.read_io_byte = NULL;
-    cpu->funcs.write_io_byte = NULL;
-    cpu->funcs.read_mem_word = NULL;
-    cpu->funcs.write_mem_word = NULL;
-    cpu->funcs.read_mem_dword = NULL;
-    cpu->funcs.write_mem_dword = NULL;
-    cpu->funcs.read_io = NULL;
-    cpu->funcs.write_io = NULL;
-    cpu->funcs.invalidate_cache = NULL;
-    cpu->pat_index = 0;
-}
-void i80386_reset(I80386* cpu) {
-    for (int i = 0; i < I80386_REGISTER_COUNT; ++i) {
-        cpu->general_registers[i].r32 = 0;
+int i80386_init(I80386* cpu, x86_model_t model, i80386_bus_t* bus) {
+    if (!cpu || !bus || model < CPU_MODEL_I386 || model > CPU_MODEL_I686) {
+        return 1;
     }
+
+    *cpu = (I80386){ .model = model };
+    if (i80386_attach_bus(cpu, bus)) {
+        return 1;
+    }
+    return 0;
+}
+void i80386_pulse_reset(I80386* cpu) {
+    /* *Pulse* the reset line */
+    if (!cpu) {
+        return;
+    }
+
+    *cpu = (I80386){
+        .bus = cpu->bus,
+        .funcs = cpu->funcs,
+        .model = cpu->model
+    };
+
     for (int i = 0; i < I80386_SEGMENT_COUNT; ++i) {
-        cpu->segment_registers[i].selector = 0x0000;
         cpu->segment_registers[i].desc.limit = 0x0000FFFF;
-        cpu->segment_registers[i].desc.base = 0x00000000;
-        cpu->segment_registers[i].desc.ar.word = 0;
         cpu->segment_registers[i].desc.ar.rw = 1;
         cpu->segment_registers[i].desc.ar.present = 1;
-    }
-    for (int i = 0; i < I80386_CONTROL_REGISTER_COUNT; ++i) {
-        cpu->control_registers[i] = 0x00000000;
-    }
-    for (int i = 0; i < I80386_DEBUG_REGISTER_COUNT; ++i) {
-        cpu->debug_registers[i] = 0x00000000;
-    }
-    for (int i = 0; i < I80386_TEST_REGISTER_COUNT; ++i) {
-        cpu->test_registers[i] = 0x00000000;
     }
 
     cpu->idtr.base = 0x00000000;
     cpu->idtr.limit = 0x000003FF;
-
-    cpu->gdtr.base = 0x00000000;
-    cpu->gdtr.limit = 0x00000000;
-
-    cpu->ldtr.selector = 0x00000000;
-    cpu->ldtr.desc.base = 0x00000000;
-    cpu->ldtr.desc.limit = 0x00000000;
-    cpu->ldtr.desc.ar.word = 0x0000;
-
-    cpu->tr.selector = 0x00000000;
-    cpu->tr.desc.base = 0x00000000;
-    cpu->tr.desc.limit = 0x00000000;
-    cpu->tr.desc.ar.word = 0x0000;
-
     cpu->eip = 0x0000FFF0;
     cpu->cs.selector = 0xF000;
     cpu->cs.desc.base = 0xFFFF0000;
     cpu->cs.desc.ar.e = 1;
-
     cpu->cpl = 0;
     cpu->eflags.dword = 0x2;
     cpu->msw.word = 0xFFF0;
-    cpu->pat_index = 0;
-    if (cpu->model == I80386_MODEL_I686) {
+    cpu->segment_override = 0xFF;
+
+    if (cpu->model == CPU_MODEL_I686) {
         cpu->cr0.dword |= I80386_CR0_CD | I80386_CR0_NW;
     }
 
-    if (cpu->funcs.invalidate_cache) {
-        cpu->funcs.invalidate_cache(cpu->funcs.user_param, 0);
-    }
+    i80386_invalidate_cache(cpu->bus, 0);
 
-    cpu->msr = (I80386_MSR){ .pat = 0x0007040600070406ULL };
-
-    cpu->opcode = 0;
-    cpu->modrm.byte = 0;
-    cpu->sib.byte = 0;
-    cpu->operand_size = 0;
-    cpu->address_size = 0;
-    cpu->segment_override = 0xFF;
-
-    cpu->cycles = 0;
-    cpu->internal_flags = 0;
-    cpu->instruction_len = 0;
-
-    cpu->intr = 0;
-    cpu->nmi = 0;
-
-    cpu->tf_latch = 0;
-    cpu->int_latch = 0;
-    cpu->int_delay = 0;
-    cpu->intr_type = 0;
-    cpu->halt = 0;
-
-    cpu->exception.number = 0;
-    cpu->exception.df_number = 0;
-    cpu->exception.tf_number = 0;
-    cpu->exception.state = 0;
-    cpu->exception.code = 0;
-
-    cpu->effective_address.valid = 0;	
-    cpu->effective_address.stack_address = 0;
-    cpu->effective_address.segment_index = 0;
-    cpu->effective_address.logical_address.offset = 0;
-    cpu->effective_address.logical_address.base = 0;
+    cpu->msr = (x86_msr_t){ .pat = 0x0007040600070406ULL };
 
     i80386_flush_tlb(cpu);
 }
@@ -7748,6 +7729,9 @@ void i80386_reset(I80386* cpu) {
 int i80386_execute(I80386* cpu) {
     if (cpu->exception.state == I80386_EXCEPTION_STATE_TRIPLE_FAULT) {
         return I80386_DECODE_TRIPLE_FAULT;
+    }
+    if (cpu->model == CPU_MODEL_I686) {
+        cpu->cycles++;
     }
     i80386_check_interrupts(cpu);
     if (!i80386_check_halt(cpu)) {

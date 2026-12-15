@@ -1,8 +1,9 @@
-/* i80386_opcode_bits.h
- * Thomas J. Armytage 2026 ( https://github.com/tommojphillips/ )
- * opcode bit helper
+/* opcode_bits.h
+ * Copyright (C) 2026 Thomas J. Armytage
+ * https://github.com/tommojphillips/
+ *
+ * Opcode bit helper
  */
-
 
 #ifndef I80386_OPCODE_BITS_H
 #define I80386_OPCODE_BITS_H
@@ -38,7 +39,7 @@
 /* zero (repz/repnz) */
 #define Z (I80386_OPCODE & 0x1)
 
- /* Jump condition */
+/* Jump condition */
 #define CCCC (I80386_OPCODE & 0x0F)
 #define JCC_JO  0b0000
 #define JCC_JNO 0b0001

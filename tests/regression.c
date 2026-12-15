@@ -3,7 +3,7 @@
  * https://github.com/tommojphillips/
  *
  * From the repository root in a Visual Studio developer shell
- * cl /Isrc tests/regression.c src/i80386.c src/i80386_alu.c src/i80386_mnem.c src/sign_extend.c
+ * cl /Isrc /I../bus/inc tests/regression.c src/i80386.c src/i80386_alu.c src/i80386_mnem.c src/i80386_bus.c ../bus/src/bus.c ../bus/src/io_map.c ../bus/src/memory_map.c
  */
 
 #include <stdio.h>
@@ -34,11 +34,11 @@ static void write_bus(void* context, uint32_t address, uint8_t value) {
 static void setup(I80386* cpu) {
 	memset(ram, 0, sizeof(ram));
 	memset(cpu, 0, sizeof(*cpu));
-	i80386_init(cpu);
+    cpu->model = CPU_MODEL_I386;
 	cpu->funcs.read_mem_byte = read_bus;
 	cpu->funcs.exe_mem_byte = fetch_bus;
 	cpu->funcs.write_mem_byte = write_bus;
-	i80386_reset(cpu);
+	i80386_pulse_reset(cpu);
 	cpu->esp = 0x8000;
 	fetches = 0;
 }
@@ -230,7 +230,7 @@ static int test_i686(void) {
 	for (int i = 0; i < 5; ++i) {
 		I80386_MNEM mnem = { 0 };
 		setup(&cpu);
-		CHECK(cpu.model == I80386_MODEL_386);
+		CHECK(cpu.model == CPU_MODEL_I386);
 		cpu.cs.desc.ar.default_size = 1;
 		ram[0xFFF0] = 0x0F;
 		ram[0xFFF1] = opcodes[i];
@@ -238,7 +238,7 @@ static int test_i686(void) {
 		CHECK(cpu.exception.number == 6);
 
 		protected_mode(&cpu);
-		cpu.model = I80386_MODEL_I686;
+		cpu.model = CPU_MODEL_I686;
 		cpu.cs.desc.ar.default_size = 1;
 		ram[0x4000] = 0x0F;
 		ram[0x4001] = opcodes[i];
@@ -251,7 +251,7 @@ static int test_i686(void) {
 		CHECK(i80386_execute(&cpu) == I80386_DECODE_OK && cpu.eip == 0x4002);
 		if (i < 4) {
 			ring3(&cpu);
-			cpu.model = I80386_MODEL_I686;
+			cpu.model = CPU_MODEL_I686;
 			ram[0x4000] = 0x0F;
 			ram[0x4001] = opcodes[i];
 			i80386_execute(&cpu);
@@ -261,7 +261,7 @@ static int test_i686(void) {
 
 	for (int i = 0; i < 8; ++i) {
 		protected_mode(&cpu);
-		cpu.model = I80386_MODEL_I686;
+		cpu.model = CPU_MODEL_I686;
 		cpu.cs.desc.ar.default_size = 1;
 		cpu.general_registers[i].r32 = 0x12345678;
 		cpu.psw.cf = 1;
@@ -278,7 +278,7 @@ static int test_msr(void) {
 	const uint64_t values[] = { 0xF00000006ULL, 0xFFFFFF800ULL, 1, 4, 5, 6, 0x0606060606060606ULL, 0x0007010600070106ULL, 0xC06 };
 	for (int i = 0; i < 9; ++i) {
 		protected_mode(&cpu);
-		cpu.model = I80386_MODEL_I686;
+		cpu.model = CPU_MODEL_I686;
 		memcpy(&ram[0x4000], "\x0f\x30\x0f\x32", 4);
 		cpu.ecx = indices[i];
 		cpu.eax = (uint32_t)values[i];
@@ -289,8 +289,8 @@ static int test_msr(void) {
 		i80386_execute(&cpu);
 		CHECK(cpu.eip == 0x4004 && (((uint64_t)cpu.edx << 32) | cpu.eax) == values[i]);
 	}
-	i80386_reset(&cpu);
-	CHECK(cpu.model == I80386_MODEL_I686 && !cpu.msr.mtrr_default);
+	i80386_pulse_reset(&cpu);
+	CHECK(cpu.model == CPU_MODEL_I686 && !cpu.msr.mtrr_default);
 	CHECK(cpu.msr.pat == 0x0007040600070406ULL);
 	memcpy(&ram[0xFFF0], "\x0f\x32\x0f\x30", 4);
 	cpu.ecx = 0xFE;
@@ -300,7 +300,7 @@ static int test_msr(void) {
 	CHECK(cpu.exception.number == 13);
 
 	protected_mode(&cpu);
-	cpu.model = I80386_MODEL_I686;
+	cpu.model = CPU_MODEL_I686;
 	memcpy(&ram[0x4000], "\x0f\x30", 2);
 	cpu.ecx = 0xFFFFFFFF;
 	CHECK(i80386_execute(&cpu) == I80386_DECODE_UNKNOWN_MSR && cpu.eip == 0x4000);
@@ -314,7 +314,7 @@ static int test_pse(void) {
 	I80386 cpu;
 	uint32_t address = 0;
 	protected_mode(&cpu);
-	cpu.model = I80386_MODEL_I686;
+	cpu.model = CPU_MODEL_I686;
 	memcpy(&ram[0x4000], "\x0f\x22\xe0\x0f\x20\xe1", 6);
 	cpu.eax = 0x610;
 	i80386_execute(&cpu);
@@ -328,7 +328,7 @@ static int test_pse(void) {
 	CHECK(address == 0xBFFFFF && read32(0xA004) == 0x8000E3);
 	for (int cached = 0; cached < 2; ++cached) {
 		protected_mode(&cpu);
-		cpu.model = I80386_MODEL_I686;
+		cpu.model = CPU_MODEL_I686;
 		paging(&cpu);
 		write32(0xB018, 0x6001);
 		if (cached) {
@@ -344,7 +344,7 @@ static int test_pse_tlb(void) {
 	I80386 cpu;
 	uint32_t address = 0;
 	protected_mode(&cpu);
-	cpu.model = I80386_MODEL_I686;
+	cpu.model = CPU_MODEL_I686;
 	cpu.cr4 = I80386_CR4_PSE;
 	paging(&cpu);
 
@@ -398,7 +398,7 @@ static int test_pse_replacement(void) {
 	I80386 cpu;
 	uint32_t address = 0;
 	protected_mode(&cpu);
-	cpu.model = I80386_MODEL_I686;
+	cpu.model = CPU_MODEL_I686;
 	cpu.cr4 = I80386_CR4_PSE;
 	paging(&cpu);
 
@@ -427,7 +427,7 @@ static int test_pse_protection(void) {
 		I80386 cpu;
 		uint32_t address = 0;
 		protected_mode(&cpu);
-		cpu.model = I80386_MODEL_I686;
+		cpu.model = CPU_MODEL_I686;
 		cpu.cr4 = I80386_CR4_PSE;
 		paging(&cpu);
 		write32(0xA004, 0x800081);
@@ -445,7 +445,219 @@ static int test_pse_protection(void) {
 	}
 	return 0;
 }
+static int test_neg(void) {
+    I80386 cpu = { 0 };
+
+    /* The Xbox 3944 Huffman decoder negates a sign-extended tree index */
+    protected_mode(&cpu);
+    cpu.cs.desc.ar.default_size = 1;
+    memcpy(ram + 0x4000, "\xf7\xdb\x66\xf7\xdb\xf6\xdb", 7);
+    cpu.ebx = 0xfffffdd8;
+    i80386_execute(&cpu);
+    CHECK(cpu.ebx == 0x228 && cpu.eip == 0x4002);
+    CHECK((cpu.eflags.dword & 0x8c1) == 1);
+
+    cpu.ebx = 0x12340001;
+    i80386_execute(&cpu);
+    CHECK(cpu.ebx == 0x1234ffff && cpu.eip == 0x4005);
+    i80386_execute(&cpu);
+    CHECK(cpu.ebx == 0x1234ff01 && cpu.eip == 0x4007);
+
+    /* Dword memory operand in a 16-bit code segment */
+    protected_mode(&cpu);
+    memcpy(ram + 0x4000, "\x66\xf7\x1e\x00\x50", 5);
+    write32(0x5000, 0x80000000);
+    i80386_execute(&cpu);
+    CHECK(read32(0x5000) == 0x80000000 && cpu.eip == 0x4005);
+    CHECK((cpu.eflags.dword & 0x8c1) == 0x881);
+    return 0;
+}
+
+static int test_cwd_cdq(void) {
+    I80386 cpu = { 0 };
+
+    /* BIOS 5838 executes CDQ with stale bits in the upper half of EDX */
+    protected_mode(&cpu);
+    cpu.cs.desc.ar.default_size = 1;
+    memcpy(ram + 0x4000, "\x99\x66\x99", 3);
+    cpu.eflags.dword = 0x8d7;
+    cpu.eax = 0;
+    cpu.edx = 0x475c02b2;
+    i80386_execute(&cpu);
+    CHECK(cpu.eax == 0 && cpu.edx == 0 && cpu.eip == 0x4001);
+    CHECK(cpu.eflags.dword == 0x8d7);
+
+    /* CWD uses bit 15 and preserves the high word of EDX */
+    cpu.eax = 0x00008000;
+    cpu.edx = 0x12340000;
+    i80386_execute(&cpu);
+    CHECK(cpu.eax == 0x00008000 && cpu.edx == 0x1234ffff && cpu.eip == 0x4003);
+    CHECK(cpu.eflags.dword == 0x8d7);
+
+    /* The same negative dword has a positive low word */
+    protected_mode(&cpu);
+    memcpy(ram + 0x4000, "\x99\x66\x99", 3);
+    cpu.eax = 0x80000001;
+    cpu.edx = 0x1234ffff;
+    i80386_execute(&cpu);
+    CHECK(cpu.eax == 0x80000001 && cpu.edx == 0x12340000 && cpu.eip == 0x4001);
+    i80386_execute(&cpu);
+    CHECK(cpu.eax == 0x80000001 && cpu.edx == UINT32_MAX && cpu.eip == 0x4003);
+    return 0;
+}
+
+static int test_division(void) {
+    I80386 cpu = { 0 };
+
+    /* BIOS 5838 divides EDX:EAX by ECX at FFFFD87C */
+    protected_mode(&cpu);
+    cpu.cs.desc.ar.default_size = 1;
+    memcpy(ram + 0x4000, "\xf7\xf1", 2);
+    cpu.edx = 1;
+    cpu.eax = 0;
+    cpu.ecx = 0xa44b1bbd;
+    i80386_execute(&cpu);
+    CHECK(cpu.eax == 1 && cpu.edx == 0x5bb4e443 && cpu.eip == 0x4002);
+
+    /* Operand-size override with a dword memory divisor */
+    protected_mode(&cpu);
+    memcpy(ram + 0x4000, "\x66\xf7\x36\x00\x50", 5);
+    write32(0x5000, 0x10000);
+    cpu.edx = 0xffff;
+    cpu.eax = 0xffffffff;
+    i80386_execute(&cpu);
+    CHECK(cpu.eax == UINT32_MAX && cpu.edx == 0xffff && cpu.eip == 0x4005);
+
+    /* Positive dividend and negative memory divisor */
+    protected_mode(&cpu);
+    cpu.cs.desc.ar.default_size = 1;
+    memcpy(ram + 0x4000, "\xf7\x3d\x00\x50\x00\x00", 6);
+    write32(0x5000, (uint32_t)-3);
+    cpu.edx = 1;
+    cpu.eax = 0;
+    i80386_execute(&cpu);
+    CHECK(cpu.eax == (uint32_t)-1431655765 && cpu.edx == 1 && cpu.eip == 0x4006);
+
+    protected_mode(&cpu);
+    memcpy(ram + 0x4000, "\x66\xf7\xf9", 3);
+    cpu.edx = UINT32_MAX;
+    cpu.eax = (uint32_t)-17;
+    cpu.ecx = 5;
+    i80386_execute(&cpu);
+    CHECK(cpu.eax == (uint32_t)-3 && cpu.edx == (uint32_t)-2);
+
+    protected_mode(&cpu);
+    cpu.cs.desc.ar.default_size = 1;
+    memcpy(ram + 0x4000, "\xf7\xf9", 2);
+    cpu.edx = UINT32_MAX;
+    cpu.eax = 0;
+    cpu.ecx = 2;
+    i80386_execute(&cpu);
+    CHECK(cpu.eax == 0x80000000 && cpu.edx == 0);
+
+    /* Word and byte forms leave the upper register bits intact */
+    protected_mode(&cpu);
+    cpu.cs.desc.ar.default_size = 1;
+    memcpy(ram + 0x4000, "\x66\xf7\xf1\xf6\xf1", 5);
+    cpu.edx = 0xabcd0000;
+    cpu.eax = 0x12340011;
+    cpu.ecx = 3;
+    i80386_execute(&cpu);
+    CHECK(cpu.eax == 0x12340005 && cpu.edx == 0xabcd0002);
+    i80386_execute(&cpu);
+    CHECK(cpu.eax == 0x12340201 && cpu.edx == 0xabcd0002);
+    return 0;
+}
+
+static int test_divide_error(uint8_t modrm, uint32_t high, uint32_t low, uint32_t divisor) {
+    I80386 cpu = { 0 };
+
+    protected_mode(&cpu);
+    cpu.cs.desc.ar.default_size = 1;
+    memcpy(ram + 0x2000, "\x00\x30\x08\x00\x00\x8e\x00\x00", 8);
+    ram[0x4000] = 0xf7;
+    ram[0x4001] = modrm;
+    cpu.edx = high;
+    cpu.eax = low;
+    cpu.ecx = divisor;
+    i80386_execute(&cpu);
+    CHECK(cpu.exception.number == 0 && cpu.eip == 0x3000);
+    CHECK(cpu.eax == low && cpu.edx == high);
+    CHECK(read32(cpu.esp) == 0x4000);
+    return 0;
+}
+
+static int test_rdtsc(void) {
+    I80386 cpu = { 0 };
+    I80386_MNEM mnem = { 0 };
+
+    setup(&cpu);
+    memcpy(&ram[0xfff0], "\x0f\x31", 2);
+    CHECK(i80386_execute(&cpu) == I80386_DECODE_UNDEFINED);
+    CHECK(cpu.exception.number == 6 && cpu.cycles == 0);
+
+    setup(&cpu);
+    cpu.model = CPU_MODEL_I686;
+    memcpy(&ram[0xfff0], "\xf0\x0f\x31", 3);
+    CHECK(i80386_execute(&cpu) == I80386_DECODE_UNDEFINED);
+    CHECK(cpu.exception.number == 6);
+
+    protected_mode(&cpu);
+    cpu.model = CPU_MODEL_I686;
+    memcpy(&ram[0x4000], "\x0f\x22\xe0\x0f\x31\x90\x0f\x31", 8);
+    cpu.eax = I80386_CR4_TSD;
+    CHECK(i80386_execute(&cpu) == I80386_DECODE_OK);
+    CHECK(cpu.cr4 == I80386_CR4_TSD && cpu.eip == 0x4003);
+    mnem.state = &cpu;
+    mnem.funcs.exe_mem_byte = read_bus;
+    mnem.funcs.read_mem_byte = read_bus;
+    i80386_mnem(&mnem);
+    CHECK(mnem.line.token_count && !strcmp(mnem.line.tokens[0].text, "rdtsc"));
+
+    cpu.cycles = 0xfffffffeULL;
+    cpu.psw.cf = 1;
+    CHECK(i80386_execute(&cpu) == I80386_DECODE_OK);
+    CHECK(cpu.edx == 0 && cpu.eax == UINT32_MAX && cpu.psw.cf);
+    CHECK(i80386_execute(&cpu) == I80386_DECODE_OK);
+    CHECK(i80386_execute(&cpu) == I80386_DECODE_OK);
+    CHECK(cpu.edx == 1 && cpu.eax == 1 && cpu.psw.cf);
+
+    ring3(&cpu);
+    cpu.model = CPU_MODEL_I686;
+    memcpy(&ram[0x4000], "\x0f\x31\x0f\x31", 4);
+    CHECK(i80386_execute(&cpu) == I80386_DECODE_OK);
+    CHECK(cpu.eip == 0x4002 && cpu.eax == 1 && cpu.edx == 0);
+    cpu.cr4 = I80386_CR4_TSD;
+    CHECK(i80386_execute(&cpu) == I80386_DECODE_OK);
+    CHECK(cpu.exception.number == 13 && cpu.eip == 0x3000);
+    CHECK(cpu.eax == 1 && cpu.edx == 0);
+
+    i80386_pulse_reset(&cpu);
+    CHECK(cpu.cycles == 0);
+    memcpy(&ram[0xfff0], "\x0f\x30\x0f\x32\x0f\x31", 6);
+    cpu.ecx = 0x10;
+    cpu.edx = 0x12345678;
+    cpu.eax = UINT32_MAX;
+    CHECK(i80386_execute(&cpu) == I80386_DECODE_OK);
+    CHECK(cpu.cycles == UINT32_MAX);
+    CHECK(i80386_execute(&cpu) == I80386_DECODE_OK);
+    CHECK(cpu.edx == 1 && cpu.eax == 0);
+    CHECK(i80386_execute(&cpu) == I80386_DECODE_OK);
+    CHECK(cpu.edx == 1 && cpu.eax == 1);
+    return 0;
+}
+
 int main(void) {
+    CHECK(!test_rdtsc());
+    CHECK(!test_neg());
+    CHECK(!test_cwd_cdq());
+    CHECK(!test_division());
+    CHECK(!test_divide_error(0xf1, 0, 123, 0));
+    CHECK(!test_divide_error(0xf1, 2, 0, 2));
+    CHECK(!test_divide_error(0xf9, 0, 123, 0));
+    CHECK(!test_divide_error(0xf9, 0, 0x80000000, 1));
+    CHECK(!test_divide_error(0xf9, UINT32_MAX, 0x7fffffff, 1));
+    CHECK(!test_divide_error(0xf9, 0x80000000, 0, UINT32_MAX));
 	CHECK(!test_pse_tlb());
 	CHECK(!test_pse_replacement());
 	CHECK(!test_pse_protection());

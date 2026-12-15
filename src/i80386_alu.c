@@ -1,6 +1,8 @@
 /* i80386_alu.c
- * Thomas J. Armytage 2025-2026 ( https://github.com/tommojphillips/ )
- * Intel 80386 Arithmetic Logic Unit
+ * Copyright (C) 2025-2026 Thomas J. Armytage 
+ * https://github.com/tommojphillips/
+ * 
+ * Intel x86 Arithmetic Logic Unit
  */
 
 #include <stdint.h>
@@ -59,8 +61,8 @@ extern void i80386_exception(I80386* cpu, uint8_t exception);
 
 void i80386_alu_daa(I80386* cpu, uint8_t* x1) {
     uint8_t correction = 0;
-    uint8_t af = cpu->psw.af;
-    uint8_t cf = cpu->psw.cf;
+    uint8_t af = (uint8_t)cpu->psw.af;
+    uint8_t cf = (uint8_t)cpu->psw.cf;
 
     if ((*x1 & 0x0F) > 0x9 || af) {
         correction |= 0x06;
@@ -85,8 +87,8 @@ void i80386_alu_daa(I80386* cpu, uint8_t* x1) {
 }
 void i80386_alu_das(I80386* cpu, uint8_t* x1) {
     uint8_t correction = 0;
-    uint8_t af = cpu->psw.af;
-    uint8_t cf = cpu->psw.cf;
+    uint8_t af = (uint8_t)cpu->psw.af;
+    uint8_t cf = (uint8_t)cpu->psw.cf;
 
     if ((*x1 & 0x0F) > 0x9 || af) {
         correction |= 6;
@@ -310,7 +312,7 @@ void i80386_alu_test8(I80386* cpu, uint8_t* x1, uint8_t x2) {
 void i80386_alu_rcl8(I80386* cpu, uint8_t* x1, uint8_t x2) {
     x2 &= 0x1F;
     for (int i = 0; i < x2; ++i) {
-        uint8_t cf = cpu->psw.cf;
+        uint8_t cf = (uint8_t)cpu->psw.cf;
         cpu->psw.cf = (*x1 >> 7U) & 1U;
         *x1 = (*x1 << 1U) | cf;
     }
@@ -321,7 +323,7 @@ void i80386_alu_rcl8(I80386* cpu, uint8_t* x1, uint8_t x2) {
 void i80386_alu_rcr8(I80386* cpu, uint8_t* x1, uint8_t x2) {
     x2 &= 0x1F;
     for (int i = 0; i < x2; ++i) {
-        uint8_t cf = cpu->psw.cf;
+        uint8_t cf = (uint8_t)cpu->psw.cf;
         cpu->psw.cf = (*x1 & 1U);
         *x1 = (*x1 >> 1U) | (cf << 7U);
     }
@@ -333,7 +335,7 @@ void i80386_alu_rol8(I80386* cpu, uint8_t* x1, uint8_t x2) {
     x2 &= 0x1F;
     for (int i = 0; i < x2; ++i) {
         cpu->psw.cf = (*x1 >> 7U) & 1U;
-        *x1 = (*x1 << 1) | cpu->psw.cf;
+        *x1 = (*x1 << 1) | (uint8_t)cpu->psw.cf;
     }
     if (x2 != 0) {
         cpu->psw.of = ((*x1 >> 7U) & 1U) ^ cpu->psw.cf;
@@ -341,9 +343,9 @@ void i80386_alu_rol8(I80386* cpu, uint8_t* x1, uint8_t x2) {
 }
 void i80386_alu_ror8(I80386* cpu, uint8_t* x1, uint8_t x2) {
     x2 &= 0x1F;
-    for (int i = 0; i < x2; ++i) {
+    for (uint8_t i = 0; i < x2; ++i) {
         cpu->psw.cf = (*x1 & 1U);
-        *x1 = (*x1 >> 1) | (cpu->psw.cf << 7U);
+        *x1 = (*x1 >> 1) | ((uint8_t)cpu->psw.cf << 7U);
     }
     if (x2 != 0) {
         cpu->psw.of = (*x1 >> 7U) ^ ((*x1 >> 6U) & 1U);
@@ -351,7 +353,7 @@ void i80386_alu_ror8(I80386* cpu, uint8_t* x1, uint8_t x2) {
 }
 void i80386_alu_shl8(I80386* cpu, uint8_t* x1, uint8_t x2) {
     x2 &= 0x1F;
-    for (int i = 0; i < x2; ++i) {
+    for (uint8_t i = 0; i < x2; ++i) {
         cpu->psw.cf = (*x1 >> 7U) & 1U;
         *x1 <<= 1;
     }
@@ -368,7 +370,7 @@ void i80386_alu_shr8(I80386* cpu, uint8_t* x1, uint8_t x2) {
     if (x2 == 1U) {
         cpu->psw.of = (*x1 >> 7U) & 1U;
     }
-    for (int i = 0; i < x2; ++i) {
+    for (uint8_t i = 0; i < x2; ++i) {
         cpu->psw.cf = (*x1 & 1U);
         *x1 >>= 1U;
     }
@@ -385,7 +387,7 @@ void i80386_alu_sal8(I80386* cpu, uint8_t* x1, uint8_t x2) {
 }
 void i80386_alu_sar8(I80386* cpu, uint8_t* x1, uint8_t x2) {
     x2 &= 0x1F;
-    for (int i = 0; i < x2; ++i) {
+    for (uint8_t i = 0; i < x2; ++i) {
         cpu->psw.cf = (*x1 & 1);
         uint8_t msb = (*x1 & 0x80);
         *x1 >>= 1;
@@ -573,7 +575,7 @@ void i80386_alu_test16(I80386* cpu, uint16_t* x1, uint16_t x2) {
 void i80386_alu_rcl16(I80386* cpu, uint16_t* x1, uint16_t x2) {
     x2 &= 0x1F;
     for (int i = 0; i < x2; ++i) {
-        uint8_t cf = cpu->psw.cf;
+        uint8_t cf = (uint8_t)cpu->psw.cf;
         cpu->psw.cf = (*x1 >> 15U) & 1U;
         *x1 = (*x1 << 1U) | cf;
     }
@@ -584,7 +586,7 @@ void i80386_alu_rcl16(I80386* cpu, uint16_t* x1, uint16_t x2) {
 void i80386_alu_rcr16(I80386* cpu, uint16_t* x1, uint16_t x2) {
     x2 &= 0x1F;
     for (int i = 0; i < x2; ++i) {
-        uint8_t cf = cpu->psw.cf;
+        uint8_t cf = (uint8_t)cpu->psw.cf;
         cpu->psw.cf = (*x1 & 1U);		
         *x1 = (*x1 >> 1U) | (cf << 15U);
     }
@@ -879,7 +881,7 @@ void i80386_alu_test32(I80386* cpu, uint32_t* x1, uint32_t x2) {
 void i80386_alu_rcl32(I80386* cpu, uint32_t* x1, uint32_t x2) {
     x2 &= 0x1F;
     for (uint32_t i = 0; i < x2; ++i) {
-        uint8_t cf = cpu->psw.cf;
+        uint8_t cf = (uint8_t)cpu->psw.cf;
         cpu->psw.cf = (*x1 >> 31U) & 1U;
         *x1 = (*x1 << 1U) | cf;
     }
@@ -890,7 +892,7 @@ void i80386_alu_rcl32(I80386* cpu, uint32_t* x1, uint32_t x2) {
 void i80386_alu_rcr32(I80386* cpu, uint32_t* x1, uint32_t x2) {
     x2 &= 0x1F;
     for (uint32_t i = 0; i < x2; ++i) {
-        uint8_t cf = cpu->psw.cf;
+        uint8_t cf = (uint8_t)cpu->psw.cf;
         cpu->psw.cf = (*x1 & 1U);
         *x1 = (*x1 >> 1U) | (cf << 31U);
     }
@@ -1048,7 +1050,7 @@ void i80386_alu_mul32(I80386* cpu, uint32_t multiplicand, uint32_t multiplier, u
 void i80386_alu_imul32(I80386* cpu, uint32_t multiplicand, uint32_t multiplier, uint64_t* product) {
     int64_t p = (int64_t)multiplicand * multiplier;
 
-    if (p < -2147483648i64 || p > 2147483647i64) {
+    if (p < INT32_MIN || p > INT32_MAX) {
         cpu->psw.cf = 1;
         cpu->psw.of = 1;
     }

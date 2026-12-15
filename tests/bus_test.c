@@ -22,7 +22,7 @@ static void test_io(I80386* cpu, i80386_bus_t* binding, uint8_t* ram, const int*
     /* IN EAX, DX followed by INSD and an unsupported IN AX, DX */
     static const uint8_t program[] = { 0x66, 0xed, 0x66, 0x6d, 0xed };
 
-    i80386_reset(cpu);
+    i80386_pulse_reset(cpu);
     cpu->cs.desc.base = 0;
     cpu->eip = 0;
     cpu->dx = 0x80;
@@ -54,8 +54,7 @@ static void test_page_walk(I80386* cpu, i80386_bus_t* binding) {
         return;
     }
 
-    i80386_reset(cpu);
-    cpu->model = I80386_MODEL_I686;
+    i80386_pulse_reset(cpu);
     cpu->msw.pe = 1;
     cpu->cr3 = 0x1000;
     cpu->cr4 = I80386_CR4_PSE;
@@ -75,7 +74,7 @@ static void test_rom(I80386* cpu, i80386_bus_t* binding, uint8_t* ram) {
     /* MOV [2000h], EAX */
     static const uint8_t program[] = { 0x66, 0xa3, 0x00, 0x20 };
 
-    i80386_reset(cpu);
+    i80386_pulse_reset(cpu);
     cpu->cs.desc.base = 0;
     cpu->eip = 0;
     cpu->eax = 0xaabbccdd;
@@ -124,13 +123,20 @@ int main(void) {
         .read_dword = read_port
     };
 
-    i80386_init(&cpu);
-    assert(i80386_attach_bus(&cpu, &binding) != 0);
+    assert(i80386_init(&cpu, CPU_MODEL_I686, &binding) != 0);
     assert(bus_create(&bus, 2, 1) == BUS_OK);
     assert(memory_map_add_mregion(&bus.memory, &memory, &slot) == MEMORY_MAP_OK);
     assert(memory_map_add_mregion(&bus.memory, &protected_memory, &slot) == MEMORY_MAP_OK);
     assert(io_map_add_region(&bus.io, &port, &slot) == IO_MAP_OK);
-    assert(i80386_attach_bus(&cpu, &binding) == 0);
+    assert(i80386_init(&cpu, CPU_MODEL_I686, &binding) == 0);
+    i80386_pulse_reset(&cpu);
+    assert(cpu.model == CPU_MODEL_I686 && cpu.funcs.user_param == &binding);
+    assert(cpu.funcs.exe_mem_byte && cpu.bus == &binding);
+    assert(cpu.cs.desc.base + cpu.eip == 0xfffffff0);
+    for (int i = 0; i < I80386_SEGMENT_COUNT; ++i) {
+        assert(cpu.segment_registers[i].desc.limit == 0xffff);
+        assert(cpu.segment_registers[i].desc.ar.rw && cpu.segment_registers[i].desc.ar.present);
+    }
 
     test_io(&cpu, &binding, ram, &reads);
     test_page_walk(&cpu, &binding);

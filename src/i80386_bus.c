@@ -1,7 +1,8 @@
 /* i80386_bus.c
- * Copyright (C) 2026 tommojphillips
+ * Copyright (C) 2025-2026 Thomas J. Armytage
  * https://github.com/tommojphillips/
  *
+ * Intel x86 bus
  */
 
 #include <string.h>
@@ -30,7 +31,7 @@ typedef enum _memory_type {
 #define MTRR_MASK_VALID 0x800U
 #define CACHE_OFFSET_MASK (I80386_CACHE_LINE_SIZE - 1U)
 
-static uint8_t fixed_type(const I80386_MSR* msr, uint32_t address) {
+static uint8_t fixed_type(const x86_msr_t* msr, uint32_t address) {
     uint32_t index = 0;
     uint32_t slot = 0;
 
@@ -48,7 +49,7 @@ static uint8_t fixed_type(const I80386_MSR* msr, uint32_t address) {
 
     return (uint8_t)(msr->mtrr_fixed[index] >> (slot * 8));
 }
-static uint8_t range_type(const I80386_MSR* msr, uint32_t address) {
+static uint8_t range_type(const x86_msr_t* msr, uint32_t address) {
     uint8_t type = (uint8_t)msr->mtrr_default;
     int matched = 0;
 
@@ -109,23 +110,12 @@ static uint8_t memory_type(const I80386* cpu, uint32_t address) {
 }
 static void write_back(i80386_bus_t* binding, i80386_cache_line_t* line) {
     if (line->valid && line->dirty) {
-        int status = bus_write_memory_block(binding->bus, line->base, line->data, sizeof(line->data));
+        int status = bus_write_back(binding->bus, line->base, line->data, sizeof(line->data));
         if (status) {
             fail_access(binding, status, 0, 1, line->base, I80386_CACHE_LINE_SIZE, line->data[0]);
         }
         line->dirty = 0;
     }
-}
-static void invalidate_cache(void* context, int write_dirty) {
-    i80386_bus_t* binding = context;
-    if (write_dirty) {
-        for (uint32_t i = 0; i < I80386_CACHE_SETS; ++i) {
-            for (uint32_t j = 0; j < I80386_CACHE_WAYS; ++j) {
-                write_back(binding, &binding->cache[i].lines[j]);
-            }
-        }
-    }
-    memset(binding->cache, 0, sizeof(binding->cache));
 }
 static int cacheable_line(const bus_t* bus, uint32_t base) {
     /* Never fetch across an overlay, mirror wrap or MMIO boundary */
@@ -211,7 +201,7 @@ static void memory_access(i80386_bus_t* binding, uint32_t address, uint32_t widt
     uint8_t type = 0;
     i80386_cache_line_t* line = NULL;
 
-    if (cpu->model != I80386_MODEL_I686 || !(cpu->msr.mtrr_default & MTRR_ENABLED)) {
+    if (cpu->model != CPU_MODEL_I686 || !(cpu->msr.mtrr_default & MTRR_ENABLED)) {
         direct_access(binding, address, width, write, value);
         return;
     }
@@ -376,13 +366,28 @@ static void write_io(void* context, uint16_t port, uint32_t width, uint32_t valu
     }
 }
 
+void i80386_invalidate_cache(i80386_bus_t* binding, int write_dirty) {
+    if (!binding || !binding->bus) {
+        return;
+    }
+    if (write_dirty) {
+        for (uint32_t i = 0; i < I80386_CACHE_SETS; ++i) {
+            for (uint32_t j = 0; j < I80386_CACHE_WAYS; ++j) {
+                write_back(binding, &binding->cache[i].lines[j]);
+            }
+        }
+    }
+    memset(binding->cache, 0, sizeof(binding->cache));
+}
+
 int i80386_attach_bus(I80386* cpu, i80386_bus_t* binding) {
     if (!cpu || !binding || !binding->bus || !binding->bus->memory.regions || !binding->bus->io.slots) {
         return 1;
     }
 
+    cpu->bus = binding;
     binding->cpu = cpu;
-    invalidate_cache(binding, 0);
+    i80386_invalidate_cache(binding, 0);
     cpu->funcs = (I80386_FUNCS){
         .exe_mem_byte = fetch_byte,
         .read_mem_byte = read_mem_byte,
@@ -393,8 +398,7 @@ int i80386_attach_bus(I80386* cpu, i80386_bus_t* binding) {
         .read_mem_dword = read_mem_dword,
         .write_mem_dword = write_mem_dword,
         .read_io = read_io,
-        .write_io = write_io,
-        .invalidate_cache = invalidate_cache
+        .write_io = write_io
     };
     return 0;
 }

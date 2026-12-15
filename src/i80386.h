@@ -1,6 +1,8 @@
-/* I80386.h
- * Thomas J. Armytage 2025-2026 ( https://github.com/tommojphillips/ )
- * Intel 80386 CPU (Intel 80386EX KU80C386EX33)
+/* i80386.h
+ * Copyright (C) 2025-2026 Thomas J. Armytage 
+ * https://github.com/tommojphillips/
+ * 
+ * Intel x86 CPU (i386, i486, i586, i686)
  */
 
 #ifndef I80386_H
@@ -11,7 +13,7 @@
 /* Enable undefined SIB byte behaviour on i80386EX. 
  SIB is undefined when scale!=0b00 && index==0b100.
  Base register incorrectly gets multiplied by 1, 2, 4 or 8. */
-#define _386_SIB_UNDEFINED_
+//#define I386_SIB_UNDEFINED
 
 #define REG_AL 0
 #define REG_CL 1
@@ -45,6 +47,7 @@
 #define REG_CR2 2
 #define REG_CR3 3
 #define REG_CR4 4
+#define I80386_CR4_TSD        0x004U
 #define I80386_CR4_PSE        0x010U
 #define I80386_CR4_OSFXSR     0x200U
 #define I80386_CR4_OSXMMEXCPT 0x400U
@@ -91,21 +94,21 @@ typedef struct I80386_PROGRAM_STATUS_WORD {
     union {
         uint16_t word;
         struct {
-            uint8_t cf   : 1; /* carry flag */
-            uint8_t r0   : 1; /* rev 0 */
-            uint8_t pf   : 1; /* parity flag */
-            uint8_t r1   : 1; /* rev 1 */
-            uint8_t af   : 1; /* aux carry flag */
-            uint8_t r2   : 1; /* rev 2 */
-            uint8_t zf   : 1; /* zero flag */
-            uint8_t sf   : 1; /* sign flag */
-            uint8_t tf   : 1; /* trap flag */
-            uint8_t in   : 1; /* interrupt flag */
-            uint8_t df   : 1; /* direction flag */
-            uint8_t of   : 1; /* overflow flag */
-            uint8_t iopl : 2; /* i/o privilege level */
-            uint8_t nt   : 1; /* nested task */
-            uint8_t r3   : 1; /* rev 3 */			
+            uint16_t cf   : 1; /* (8086+) CF - carry flag */
+            uint16_t r1   : 1; /* reserved bit 1 (always 1) */
+            uint16_t pf   : 1; /* (8086+) PF - parity flag */
+            uint16_t r3   : 1; /* reserved bit 3 (always 0) */
+            uint16_t af   : 1; /* (8086+) AF - aux carry flag */
+            uint16_t r5   : 1; /* reserved bit 5 (always 0) */
+            uint16_t zf   : 1; /* (8086+) ZF - zero flag */
+            uint16_t sf   : 1; /* (8086+) SF - sign flag */
+            uint16_t tf   : 1; /* (8086+) TF - trap flag */
+            uint16_t in   : 1; /* (8086+) IF - interrupt flag */
+            uint16_t df   : 1; /* (8086+) DF - direction flag */
+            uint16_t of   : 1; /* (8086+) OF - overflow flag */
+            uint16_t iopl : 2; /* (286+)  IOPL - i/o privilege level */
+            uint16_t nt   : 1; /* (286+)  NT - Nested task */
+            uint16_t r15  : 1; /* reserved bit 15 (always 0) */
         };
     };
 } I80386_PROGRAM_STATUS_WORD;
@@ -115,9 +118,37 @@ typedef struct I80386_EFLAGS {
     union {
         uint32_t dword;
         struct {
-            I80386_PROGRAM_STATUS_WORD psw;
-            uint8_t rf : 1; /* resume flag */
-            uint8_t vm : 1; /* virtual 8086 mode */
+            uint32_t cf   : 1; /* (8086+) CF - carry flag */
+            uint32_t r1   : 1; /* reserved bit 1 (always 1) */
+            uint32_t pf   : 1; /* (8086+) PF - parity flag */
+            uint32_t r3   : 1; /* reserved bit 3 (always 0) */
+            uint32_t af   : 1; /* (8086+) AF - aux carry flag */
+            uint32_t r5   : 1; /* reserved bit 5 (always 0) */
+            uint32_t zf   : 1; /* (8086+) ZF - zero flag */
+            uint32_t sf   : 1; /* (8086+) SF - sign flag */
+            uint32_t tf   : 1; /* (8086+) TF - trap flag */
+            uint32_t in   : 1; /* (8086+) IF - interrupt flag */
+            uint32_t df   : 1; /* (8086+) DF - direction flag */
+            uint32_t of   : 1; /* (8086+) OF - overflow flag */
+            uint32_t iopl : 2; /* (286+)  IOPL - i/o privilege level */
+            uint32_t nt   : 1; /* (286+)  NT - Nested task */
+            uint32_t r15  : 1; /* reserved bit 15 (always 0) */
+            uint32_t rf   : 1; /* (386+) RF  - Resume flag (disables debug faults for the next instruction)*/
+            uint32_t vm   : 1; /* (386+) VM  - Virtual 8086 mode */
+            uint32_t ac   : 1; /* (486+) AC  - Algnment check */
+            uint32_t vif  : 1; /* (586+) VIF - Virtual interrupt flag */
+            uint32_t vip  : 1; /* (586+) VIP - Virtual interrupt pending */
+            uint32_t id   : 1; /* (486+) ID  - CPUID test (Ability to set/clear indicates support for the CPUID instruction) */
+            uint32_t r22  : 1; /* reserved bit 22 (always 0) */
+            uint32_t r23  : 1; /* reserved bit 23 (always 0) */
+            uint32_t r24  : 1; /* reserved bit 24 (always 0) */
+            uint32_t r25  : 1; /* reserved bit 25 (always 0) */
+            uint32_t r26  : 1; /* reserved bit 26 (always 0) */
+            uint32_t r27  : 1; /* reserved bit 27 (always 0) */
+            uint32_t r28  : 1; /* reserved bit 28 (always 0) */
+            uint32_t r29  : 1; /* reserved bit 29 (always 0) */
+            uint32_t r30  : 1; /* reserved bit 30 (always 0) */
+            uint32_t r31  : 1; /* reserved bit 31 (always 0) */
         };
     };
 } I80386_EFLAGS;
@@ -126,23 +157,23 @@ typedef struct I80386_EFLAGS {
 typedef struct I80386_MACHINE_STATUS_WORD {
     union {
         uint16_t word;
-        struct I80386_MACHINE_STATUS_BITS {
-            uint8_t pe  : 1; /* Protected mode */
-            uint8_t mp  : 1; /* Monitor coprocessor extention */
-            uint8_t em  : 1; /* Emulate processor extention */
-            uint8_t ts  : 1; /* Task switched */
-            uint8_t r0  : 1; /* rev 0 */
-            uint8_t r1  : 1; /* rev 1 */
-            uint8_t r2  : 1; /* rev 2 */
-            uint8_t r3  : 1; /* rev 3 */
-            uint8_t r4  : 1; /* rev 4 */
-            uint8_t r5  : 1; /* rev 5 */
-            uint8_t r6  : 1; /* rev 6 */
-            uint8_t r7  : 1; /* rev 7 */
-            uint8_t r8  : 1; /* rev 8 */
-            uint8_t r9  : 1; /* rev 9 */
-            uint8_t r10 : 1; /* rev 10 */
-            uint8_t r11 : 1; /* rev 11 */
+        struct {
+            uint16_t pe  : 1; /* (286+) PE - Protected mode (0 = real mode; 1 = protected mode) */
+            uint16_t mp  : 1; /* (286+) MP - Monitor coprocessor extention */
+            uint16_t em  : 1; /* (286+) EM - Emulate processor extention */
+            uint16_t ts  : 1; /* (286+) TS - Task switched */
+            uint16_t et  : 1; /* (386+) ET - Extension type (hardwired to 1 on i686) */
+            uint16_t ne  : 1; /* (486+) NE - Numeric error (1 = enable internal x87 FPU error reporting; 0 = IRQ13) */
+            uint16_t r6  : 1; /* reserved bit 06 */
+            uint16_t r7  : 1; /* reserved bit 07 */
+            uint16_t r8  : 1; /* reserved bit 08 */
+            uint16_t r9  : 1; /* reserved bit 09 */
+            uint16_t r10 : 1; /* reserved bit 10 */
+            uint16_t r11 : 1; /* reserved bit 11 */
+            uint16_t r12 : 1; /* reserved bit 12 */
+            uint16_t r13 : 1; /* reserved bit 13 */
+            uint16_t r14 : 1; /* reserved bit 14 */
+            uint16_t r15 : 1; /* reserved bit 15 */
         };
     };
 } I80386_MACHINE_STATUS_WORD;
@@ -155,23 +186,38 @@ typedef struct I80386_CR0 {
     union {
         uint32_t dword;
         struct {
-            I80386_MACHINE_STATUS_WORD msw;
-            uint8_t wp  : 1; /* i686 supervisor write protect */
-            uint8_t r17 : 1; /* rev 17 */
-            uint8_t r18 : 1; /* rev 18 */
-            uint8_t r19 : 1; /* rev 19 */
-            uint8_t r20 : 1; /* rev 20 */
-            uint8_t r21 : 1; /* rev 21 */
-            uint8_t r22 : 1; /* rev 22 */
-            uint8_t r32 : 1; /* rev 23 */
-            uint8_t r24 : 1; /* rev 24 */
-            uint8_t r25 : 1; /* rev 25 */
-            uint8_t r26 : 1; /* rev 26 */
-            uint8_t r27 : 1; /* rev 27 */
-            uint8_t r28 : 1; /* rev 28 */
-            uint8_t r29 : 1; /* rev 29 */
-            uint8_t r30 : 1; /* rev 30 */
-            uint8_t pg  : 1; /* PG - paging enable */
+            uint32_t pe  : 1; /* (286+) PE - Protected mode (0 = real mode; 1 = protected mode) */
+            uint32_t mp  : 1; /* (286+) MP - Monitor coprocessor extention */
+            uint32_t em  : 1; /* (286+) EM - Emulate processor extention */
+            uint32_t ts  : 1; /* (286+) TS - Task switched */
+            uint32_t et  : 1; /* (386+) ET - Extension type (hardwired to 1 on i686) */
+            uint32_t ne  : 1; /* (486+) NE - Numeric error (1 = enable internal x87 FPU error reporting; 0 = IRQ13) */
+            uint32_t r6  : 1; /* reserved bit 06 */
+            uint32_t r7  : 1; /* reserved bit 07 */
+            uint32_t r8  : 1; /* reserved bit 08 */
+            uint32_t r9  : 1; /* reserved bit 09 */
+            uint32_t r10 : 1; /* reserved bit 10 */
+            uint32_t r11 : 1; /* reserved bit 11 */
+            uint32_t r12 : 1; /* reserved bit 12 */
+            uint32_t r13 : 1; /* reserved bit 13 */
+            uint32_t r14 : 1; /* reserved bit 14 */
+            uint32_t r15 : 1; /* reserved bit 15 */
+            uint32_t wp  : 1; /* (486+) WP - Supervisor write protect */
+            uint32_t r17 : 1; /* reserved bit 17 */
+            uint32_t am  : 1; /* (486+) AM - Alignment mask (Added alongside EFLAGS.AC to trap unaligned memory accesses) */
+            uint32_t r19 : 1; /* reserved bit 19 */
+            uint32_t r20 : 1; /* reserved bit 20 */
+            uint32_t r21 : 1; /* reserved bit 21 */
+            uint32_t r22 : 1; /* reserved bit 22 */
+            uint32_t r23 : 1; /* reserved bit 23 */
+            uint32_t r24 : 1; /* reserved bit 24 */
+            uint32_t r25 : 1; /* reserved bit 25 */
+            uint32_t r26 : 1; /* reserved bit 26 */
+            uint32_t r27 : 1; /* reserved bit 27 */
+            uint32_t r28 : 1; /* reserved bit 28 */
+            uint32_t nw  : 1; /* (486+) NW - Not write-through (Controls write-through/write-back caching and invalidation behavior) */
+            uint32_t cd  : 1; /* (486+) CD - Cache disable */
+            uint32_t pg  : 1; /* (386+) PG - paging enable */
         };
     };
 } I80386_CR0;
@@ -181,38 +227,38 @@ typedef struct I80386_DR6 {
     union {
         uint32_t dword;
         struct {
-            uint8_t bp0 : 1; /* breakpoint 00 */
-            uint8_t bp1 : 1; /* breakpoint 01 */
-            uint8_t bp2 : 1; /* breakpoint 02 */
-            uint8_t bp3 : 1; /* breakpoint 03 */
-            uint8_t r04 : 1; /* rev 04 */
-            uint8_t r05 : 1; /* rev 05 */
-            uint8_t r06 : 1; /* rev 06 */
-            uint8_t r07 : 1; /* rev 07 */
-            uint8_t r08 : 1; /* rev 08 */
-            uint8_t r09 : 1; /* rev 09 */
-            uint8_t r10 : 1; /* rev 10 */
-            uint8_t r11 : 1; /* rev 11 */
-            uint8_t r12 : 1; /* rev 12 */
-            uint8_t d : 1; /* d */
-            uint8_t t : 1; /* s */
-            uint8_t r : 1; /* t */
-            uint8_t r16 : 1; /* rev 16 */
-            uint8_t r17 : 1; /* rev 17 */
-            uint8_t r18 : 1; /* rev 18 */
-            uint8_t r19 : 1; /* rev 19 */
-            uint8_t r20 : 1; /* rev 20 */
-            uint8_t r21 : 1; /* rev 21 */
-            uint8_t r22 : 1; /* rev 22 */
-            uint8_t r23 : 1; /* rev 23 */
-            uint8_t r24 : 1; /* rev 24 */
-            uint8_t r25 : 1; /* rev 25 */
-            uint8_t r26 : 1; /* rev 26 */
-            uint8_t r27 : 1; /* rev 27 */
-            uint8_t r28 : 1; /* rev 28 */
-            uint8_t r29 : 1; /* rev 29 */
-            uint8_t r30 : 1; /* rev 30 */
-            uint8_t r31 : 1; /* rev 31 */
+            uint32_t bp0 : 1; /* breakpoint 00 */
+            uint32_t bp1 : 1; /* breakpoint 01 */
+            uint32_t bp2 : 1; /* breakpoint 02 */
+            uint32_t bp3 : 1; /* breakpoint 03 */
+            uint32_t r04 : 1; /* rev 04 */
+            uint32_t r05 : 1; /* rev 05 */
+            uint32_t r06 : 1; /* rev 06 */
+            uint32_t r07 : 1; /* rev 07 */
+            uint32_t r08 : 1; /* rev 08 */
+            uint32_t r09 : 1; /* rev 09 */
+            uint32_t r10 : 1; /* rev 10 */
+            uint32_t r11 : 1; /* rev 11 */
+            uint32_t r12 : 1; /* rev 12 */
+            uint32_t db  : 1; /* d */
+            uint32_t bs  : 1; /* s */
+            uint32_t bt  : 1; /* t */
+            uint32_t r16 : 1; /* rev 16 */
+            uint32_t r17 : 1; /* rev 17 */
+            uint32_t r18 : 1; /* rev 18 */
+            uint32_t r19 : 1; /* rev 19 */
+            uint32_t r20 : 1; /* rev 20 */
+            uint32_t r21 : 1; /* rev 21 */
+            uint32_t r22 : 1; /* rev 22 */
+            uint32_t r23 : 1; /* rev 23 */
+            uint32_t r24 : 1; /* rev 24 */
+            uint32_t r25 : 1; /* rev 25 */
+            uint32_t r26 : 1; /* rev 26 */
+            uint32_t r27 : 1; /* rev 27 */
+            uint32_t r28 : 1; /* rev 28 */
+            uint32_t r29 : 1; /* rev 29 */
+            uint32_t r30 : 1; /* rev 30 */
+            uint32_t r31 : 1; /* rev 31 */
         };
     };
 } I80386_DR6;
@@ -232,30 +278,30 @@ typedef struct I80386_DR7 {
     union {
         uint32_t dword;
         struct {
-            uint8_t l0 : 1; /* local0 */
-            uint8_t g0 : 1; /* global0 */
-            uint8_t l1 : 1; /* local1 */
-            uint8_t g1 : 1; /* global1 */
-            uint8_t l2 : 1; /* local2 */
-            uint8_t g2 : 1; /* global2 */
-            uint8_t l3 : 1; /* local3 */
-            uint8_t g3 : 1; /* global3 */
-            uint8_t le : 1; /* locale */
-            uint8_t ge : 1; /* globale */
-            uint8_t r10 : 1; /* rev 10 */
-            uint8_t r11 : 1; /* rev 11 */
-            uint8_t r12 : 1; /* rev 12 */
-            uint8_t r13 : 1; /* rev 13 */
-            uint8_t r14 : 1; /* rev 14 */
-            uint8_t r15 : 1; /* rev 15 */
-            uint8_t rw0 : 2; /* rw0 */
-            uint8_t len0 : 2; /* len0 */
-            uint8_t rw1 : 2; /* rw1 */
-            uint8_t len1 : 2; /* len1 */
-            uint8_t rw2 : 2; /* rw2 */
-            uint8_t len2 : 2; /* len2 */
-            uint8_t rw3 : 2; /* rw3 */
-            uint8_t len3 : 2; /* len3 */
+            uint32_t l0   : 1; /* local0 */
+            uint32_t g0   : 1; /* global0 */
+            uint32_t l1   : 1; /* local1 */
+            uint32_t g1   : 1; /* global1 */
+            uint32_t l2   : 1; /* local2 */
+            uint32_t g2   : 1; /* global2 */
+            uint32_t l3   : 1; /* local3 */
+            uint32_t g3   : 1; /* global3 */
+            uint32_t le   : 1; /* locale */
+            uint32_t ge   : 1; /* globale */
+            uint32_t r10  : 1; /* rev 10 */
+            uint32_t r11  : 1; /* rev 11 */
+            uint32_t r12  : 1; /* rev 12 */
+            uint32_t r13  : 1; /* rev 13 */
+            uint32_t r14  : 1; /* rev 14 */
+            uint32_t r15  : 1; /* rev 15 */
+            uint32_t rw0  : 2; /* rw0 */
+            uint32_t len0 : 2; /* len0 */
+            uint32_t rw1  : 2; /* rw1 */
+            uint32_t len1 : 2; /* len1 */
+            uint32_t rw2  : 2; /* rw2 */
+            uint32_t len2 : 2; /* len2 */
+            uint32_t rw3  : 2; /* rw3 */
+            uint32_t len3 : 2; /* len3 */
         };
     };
 } I80386_DR7;
@@ -431,6 +477,9 @@ typedef int(*I80386_FETCH_BYTE)(void* user_param, uint8_t* value);
 typedef int(*I80386_FETCH_WORD)(void* user_param, uint16_t* value);
 typedef int(*I80386_FETCH_DWORD)(void* user_param, uint32_t* value);
 
+/* forward declare bus */
+typedef struct _i80386_bus i80386_bus_t;
+
 /* I80386 Function pointers */
 typedef struct I80386_FUNCS {
     I80386_READ_MEMORY_BYTE exe_mem_byte;    /* fetch opcode byte */
@@ -446,7 +495,6 @@ typedef struct I80386_FUNCS {
     void (*write_mem_dword)(void* user_param, uint32_t address, uint32_t value);
     uint32_t (*read_io)(void* user_param, uint16_t port, uint32_t width);
     void (*write_io)(void* user_param, uint16_t port, uint32_t width, uint32_t value);
-    void (*invalidate_cache)(void* user_param, int write_back);
 } I80386_FUNCS;
 
 /* i80386 Logical Address */
@@ -667,22 +715,24 @@ typedef struct I80386_LOADALL {
     uint32_t length;
 } I80386_LOADALL;
 
-typedef enum I80386_MODEL {
-    I80386_MODEL_386,
-    I80386_MODEL_I686
-} I80386_MODEL;
+typedef enum _x86_model {
+    CPU_MODEL_I386, /* i80386 */
+    CPU_MODEL_I486, /* i80486 */
+    CPU_MODEL_I586, /* Pentium */
+    CPU_MODEL_I686  /* Pentium III */
+} x86_model_t;
 
-typedef struct I80386_MSR {
+typedef struct _x86_msr {
     uint64_t mtrr_variable[16]; /* 8 base/mask pairs */
     uint64_t mtrr_fixed[11];
     uint64_t mtrr_default;
     uint64_t pat;
-} I80386_MSR;
+} x86_msr_t;
 
-/* i80386 State */
-typedef struct I80386 {
+/* x86 CPU State */
+typedef struct _x86 {
     union {
-        I80386_REG32 general_registers[I80386_REGISTER_COUNT];             /* general registers */
+        I80386_REG32 general_registers[I80386_REGISTER_COUNT];
         struct {
             union {
                 uint32_t eax;
@@ -735,7 +785,7 @@ typedef struct I80386 {
         };
     };
     union {
-        I80386_SEGMENT_REGISTER segment_registers[I80386_SEGMENT_COUNT];      /* segment registers */
+        I80386_SEGMENT_REGISTER segment_registers[I80386_SEGMENT_COUNT];
         struct {
             I80386_SEGMENT_REGISTER es;
             I80386_SEGMENT_REGISTER cs;
@@ -746,7 +796,7 @@ typedef struct I80386 {
         };
     };
     union {
-        uint32_t control_registers[I80386_CONTROL_REGISTER_COUNT]; /* control registers */
+        uint32_t control_registers[I80386_CONTROL_REGISTER_COUNT];
         I80386_MACHINE_STATUS_WORD msw;
         struct {
             I80386_CR0 cr0; /* CR0 */
@@ -757,7 +807,7 @@ typedef struct I80386 {
         };
     };
     union {
-        uint32_t debug_registers[I80386_DEBUG_REGISTER_COUNT];     /* debug registers */
+        uint32_t debug_registers[I80386_DEBUG_REGISTER_COUNT];
         struct {
             uint32_t dr0; /* linear address breakpoint0 */
             uint32_t dr1; /* linear address breakpoint1 */
@@ -770,7 +820,7 @@ typedef struct I80386 {
         };
     };
     union {
-        uint32_t test_registers[I80386_TEST_REGISTER_COUNT];       /* test registers */
+        uint32_t test_registers[I80386_TEST_REGISTER_COUNT];
         struct {
             uint32_t tr0; /* */
             uint32_t tr1; /* */
@@ -782,18 +832,18 @@ typedef struct I80386 {
             uint32_t tr7; /* */
         };
     };
-    I80386_DESCRIPTOR_TABLE_REGISTER gdtr; /* global descriptor table register */
-    I80386_DESCRIPTOR_TABLE_REGISTER idtr; /* interrupt descriptor table register */
-    I80386_SEGMENT_REGISTER tr;            /* task descriptor table register */
-    I80386_SEGMENT_REGISTER ldtr;          /* local descriptor table register */
-    I80386_TASK_STATE_SEGMENT tss;         /* task state segment register */
+    I80386_DESCRIPTOR_TABLE_REGISTER gdtr;      /* global descriptor table register */
+    I80386_DESCRIPTOR_TABLE_REGISTER idtr;      /* interrupt descriptor table register */
+    I80386_SEGMENT_REGISTER tr;                 /* task descriptor table register */
+    I80386_SEGMENT_REGISTER ldtr;               /* local descriptor table register */
+    I80386_TASK_STATE_SEGMENT tss;              /* task state segment register */
     union {
-        I80386_PROGRAM_STATUS_WORD psw; /* program status word */
-        I80386_EFLAGS eflags;           /* extended flags */
+        I80386_PROGRAM_STATUS_WORD psw;         /* program status word */
+        I80386_EFLAGS eflags;                   /* extended flags */
     };
     union {
-        uint16_t ip;  /* 16bit instruction pointer */
-        uint32_t eip; /* 32bit instruction pointer */
+        uint16_t ip;                            /* 16bit instruction pointer */
+        uint32_t eip;                           /* 32bit instruction pointer */
     };
     I80386_EFFECTIVE_ADDRESS effective_address; /* effective address calculation infomation */
     uint8_t opcode;                             /* current opcode */
@@ -808,17 +858,18 @@ typedef struct I80386 {
     uint8_t nmi;                                /* NMI pin */
     uint8_t intr;                               /* INTR pin */
     uint8_t intr_type;                          /* Hardware interrupt type. 0-255 (INTR) */
-    uint8_t instruction_len;                    /* Instruction length */
+    uint32_t instruction_len;                   /* Instruction length */
     uint8_t halt;                               /* halt state */
     uint8_t cpl;                                /* current privilege level */
     uint8_t address_size;                       /* default address size attribute. 0 = 16bit addressing; 1 = 32bit addressing */
     uint8_t operand_size;                       /* default operand size attribute. 0 = 16bit operand; 1 = 32bit operand */
     I80386_EXCEPTION exception;                 /* exception information */
-    uint64_t cycles;
+    uint64_t cycles;                            /* i686 time-stamp counter, one tick per execution step */
+    i80386_bus_t* bus;
     I80386_FUNCS funcs;                         /* memory function pointers */
     I80386_TLB tlb;                             /* translation lookaside buffer */
-    I80386_MODEL model;
-    I80386_MSR msr;
+    x86_model_t model;
+    x86_msr_t msr;
     uint8_t pat_index;                          /* attributes of the current physical transaction */
 } I80386;
 
@@ -845,13 +896,15 @@ static_assert(sizeof(I80386_LOADALL) == 208, "Struct: I80386_LOADALL not 208 byt
 extern "C" {
 #endif
 
-/* Initialize CPU. Sets all function pointers to NULL
- cpu: Cpu instance */
-void i80386_init(I80386* cpu);
+/* Initialize CPU
+ cpu:   CPU instance
+ model: CPU model CPU_MODEL_
+ bus:   CPU bus */
+    int i80386_init(I80386* cpu, x86_model_t model, i80386_bus_t* bus);
 
-/* Reset CPU to it's reset state.
- cpu: Cpu instance */
-void i80386_reset(I80386* cpu);
+/* *Pulse* the CPU reset pin
+ cpu: CPU instance */
+void i80386_pulse_reset(I80386* cpu);
 
 /* Fetch, Decode and Execute the next instruction
  cpu: Cpu instance */

@@ -3929,25 +3929,31 @@ static void clts(I80386_MNEM* mnem) {
 }
 static void invd(I80386_MNEM* mnem) {
     /* (0F 08) */
-    if (mnem->state->model == I80386_MODEL_I686) {
+    if (mnem->state->model == CPU_MODEL_I686) {
         add_token(&mnem->line, MNEM_TOKEN_MNEMONIC, "invd", 4, 0, 0);
     }
 }
 static void wbinvd(I80386_MNEM* mnem) {
     /* (0F 09) */
-    if (mnem->state->model == I80386_MODEL_I686) {
+    if (mnem->state->model == CPU_MODEL_I686) {
         add_token(&mnem->line, MNEM_TOKEN_MNEMONIC, "wbinvd", 6, 0, 0);
     }
 }
 static void wrmsr(I80386_MNEM* mnem) {
     /* (0F 30) */
-    if (mnem->state->model == I80386_MODEL_I686) {
+    if (mnem->state->model == CPU_MODEL_I686) {
         add_token(&mnem->line, MNEM_TOKEN_MNEMONIC, "wrmsr", 5, 0, 0);
+    }
+}
+static void rdtsc(I80386_MNEM* mnem) {
+    /* (0F 31) */
+    if (mnem->state->model == CPU_MODEL_I686) {
+        add_token(&mnem->line, MNEM_TOKEN_MNEMONIC, "rdtsc", 5, 0, 0);
     }
 }
 static void rdmsr(I80386_MNEM* mnem) {
     /* (0F 32) */
-    if (mnem->state->model == I80386_MODEL_I686) {
+    if (mnem->state->model == CPU_MODEL_I686) {
         add_token(&mnem->line, MNEM_TOKEN_MNEMONIC, "rdmsr", 5, 0, 0);
     }
 }
@@ -4058,7 +4064,7 @@ static void bsr(I80386_MNEM* mnem) {
 
 static void bswap(I80386_MNEM* mnem) {
     /* Byte swap - (0F C8+rd) */
-    if (mnem->state->model == I80386_MODEL_I686 && mnem->operand_size) {
+    if (mnem->state->model == CPU_MODEL_I686 && mnem->operand_size) {
         uint8_t reg = mnem->opcode & 7;
         add_token(&mnem->line, MNEM_TOKEN_MNEMONIC, "bswap", 5, 0, 0);
         add_token(&mnem->line, MNEM_TOKEN_GENERAL_REGISTER, reg32_mnem[reg], 3, reg, 4);
@@ -4416,6 +4422,9 @@ static void i80386_decode_opcode_0f(I80386_MNEM* mnem) {
 
         case 0x30:
             wrmsr(mnem);
+            break;
+        case 0x31:
+            rdtsc(mnem);
             break;
         case 0x32:
             rdmsr(mnem);

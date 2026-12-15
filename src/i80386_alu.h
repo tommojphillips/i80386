@@ -1,6 +1,8 @@
 /* i80386_alu.h
- * Thomas J. Armytage 2025-2026 ( https://github.com/tommojphillips/ )
- * Intel 80386 Arithmetic Logic Unit
+ * Copyright (C) 2025-2026 Thomas J. Armytage
+ * https://github.com/tommojphillips/
+ *
+ * Intel x86 Arithmetic Logic Unit
  */
 
 #ifndef I80386_ALU_H
@@ -8,7 +10,7 @@
 
 #include <stdint.h>
 
-typedef struct I80386 I80386;
+typedef struct _x86 I80386;
 
 typedef void(*I80386_ALU8_FUNC)(I80386* cpu, uint8_t* lhs, uint8_t rhs);
 typedef void(*I80386_ALU16_FUNC)(I80386* cpu, uint16_t* lhs, uint16_t rhs);

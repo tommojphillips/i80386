@@ -1,7 +1,8 @@
 /* i80386_bus.h
- * Copyright (C) 2026 tommojphillips
+ * Copyright (C) 2025-2026 Thomas J. Armytage
  * https://github.com/tommojphillips/
  *
+ * Intel x86 bus
  */
 
 #ifndef I80386_BUS_H
@@ -44,6 +45,7 @@ typedef struct _i80386_bus {
     i80386_cache_set_t cache[I80386_CACHE_SETS];
 } i80386_bus_t;
 
+void i80386_invalidate_cache(i80386_bus_t* binding, int write_dirty);
 int i80386_attach_bus(I80386* cpu, i80386_bus_t* binding);
 
 #endif
